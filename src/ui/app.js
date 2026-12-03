@@ -17,6 +17,7 @@
     galleryFilter: "all",
     spacePlan: null,
     modalItemPath: "",
+    selectedSmsDeviceId: null,
     pollTimer: null,
   };
 
@@ -404,7 +405,12 @@
                 method: "POST",
                 body: { account_id: auth.mfa.account_id, device_id: b.dataset.id },
               });
-              showToast(res.ok ? "SMS verification code sent." : res.error);
+              if (res.ok) {
+                state.selectedSmsDeviceId = b.dataset.id;
+                showToast("SMS verification code sent.");
+              } else {
+                showToast(res.error);
+              }
             } catch (err) {
               showToast(err.message);
             }
@@ -414,6 +420,7 @@
     } else {
       mfaCard.classList.add("hidden");
       $("mfaDevicesBox").dataset.sig = "";
+      state.selectedSmsDeviceId = null;
     }
 
     // Accounts list
@@ -687,13 +694,14 @@
       try {
         const res = await api("/api/accounts/mfa", {
           method: "POST",
-          body: { code: $("mfaCodeInput").value },
+          body: { code: $("mfaCodeInput").value, sms_device_id: state.selectedSmsDeviceId },
         });
         state.accounts = res.accounts || state.accounts;
         state.auth = res;
         renderAuthAndAccounts();
         if (res.authenticated) {
           $("mfaCodeInput").value = "";
+          state.selectedSmsDeviceId = null;
           showToast("Two-Factor Authentication verified!");
         }
       } catch (err) {

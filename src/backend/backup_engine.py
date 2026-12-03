@@ -360,13 +360,17 @@ class BackupEngine:
             icloud = self._sessions.get(account_id)
             if not icloud:
                 return {"ok": False, "error": "No active sign-in session."}
+            if icloud.requires_2fa:
+                ok = icloud.send_2fa_code_sms(int(device_id))
+                return {"ok": bool(ok), "error": "" if ok else "Failed to send 2FA SMS code."}
             if icloud.requires_2sa:
-                devices = getattr(icloud, "trusted_devices", [])
+                devices = list(getattr(icloud, "trusted_devices", []) or [])
                 idx = int(device_id)
+                if not devices or idx < 0 or idx >= len(devices):
+                    return {"ok": False, "error": "Trusted 2SA device not found."}
                 ok = icloud.send_verification_code(devices[idx])
                 return {"ok": bool(ok), "error": "" if ok else "Failed to send SMS code."}
-            ok = icloud.send_2fa_code_sms(device_id)
-            return {"ok": bool(ok), "error": "" if ok else "Failed to send 2FA SMS code."}
+            return {"ok": False, "error": "MFA is not currently required."}
 
     def verify_mfa_code(
         self, account_id: int, code: str, sms_device_id: Any = None
@@ -383,14 +387,23 @@ class BackupEngine:
             if not icloud:
                 return {"authenticated": False, "error": "Session expired; please sign in again."}
             try:
-                if icloud.requires_2sa:
-                    devices = getattr(icloud, "trusted_devices", [])
+                if icloud.requires_2fa:
+                    if sms_device_id not in (None, ""):
+                        verified = icloud.validate_2fa_code_sms(int(sms_device_id), clean_code)
+                    else:
+                        verified = icloud.validate_2fa_code(clean_code)
+                elif icloud.requires_2sa:
+                    devices = list(getattr(icloud, "trusted_devices", []) or [])
                     idx = int(sms_device_id or 0)
+                    if not devices or idx < 0 or idx >= len(devices):
+                        return {
+                            "authenticated": False,
+                            "requires_mfa": True,
+                            "error": "No trusted 2SA device available for verification.",
+                        }
                     verified = icloud.validate_verification_code(devices[idx], clean_code)
-                elif sms_device_id not in (None, ""):
-                    verified = icloud.validate_2fa_code_sms(sms_device_id, clean_code)
                 else:
-                    verified = icloud.validate_2fa_code(clean_code)
+                    verified = True
             except PyiCloudFailedMFAException as exc:
                 verified = False
                 err = str(exc)

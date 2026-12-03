@@ -342,6 +342,49 @@ class ICloudVaultTests(unittest.TestCase):
         self.assertEqual(r_bench.status_code, 200)
         self.assertGreater(r_bench.get_json()["write_mbytes_s"], 0)
 
+    def test_mfa_2fa_checked_before_2sa_when_both_true(self) -> None:
+        """pyicloud_ipd returns requires_2sa=True on HSA2 accounts; 2FA must take precedence."""
+        t = TelemetryTracker()
+        engine = BackupEngine(self.db, t)
+        acct = self.db.upsert_account("mfa@icloud.com", label="MFA")
+
+        class _Fake2FASession:
+            requires_2fa = True
+            requires_2sa = True
+            trusted_devices: list = []
+
+            def __init__(self) -> None:
+                self.validated_push: list[str] = []
+                self.sms_sent: list[int] = []
+                self.validated_sms: list[tuple[int, str]] = []
+
+            def send_2fa_code_sms(self, device_id: int) -> bool:
+                self.sms_sent.append(device_id)
+                return True
+
+            def validate_2fa_code(self, code: str) -> bool:
+                self.validated_push.append(code)
+                self.requires_2fa = False
+                self.requires_2sa = False
+                return True
+
+            def validate_2fa_code_sms(self, device_id: int, code: str) -> bool:
+                self.validated_sms.append((device_id, code))
+                self.requires_2fa = False
+                self.requires_2sa = False
+                return True
+
+        fake = _Fake2FASession()
+        engine._sessions[acct["id"]] = fake
+
+        sms_res = engine.send_mfa_sms(acct["id"], "1")
+        self.assertTrue(sms_res["ok"])
+        self.assertEqual(fake.sms_sent, [1])
+
+        res = engine.verify_mfa_code(acct["id"], "672 135")
+        self.assertTrue(res["authenticated"])
+        self.assertEqual(fake.validated_push, ["672135"])
+
     def test_app_bundle_validity(self) -> None:
         app_bundle = ROOT_DIR / "iCloud Vault.app"
         plist_path = app_bundle / "Contents" / "Info.plist"
@@ -354,7 +397,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.1.1")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.1.2")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
         cs = subprocess.run(
             ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],

@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1.2 (2026-12-04)
+- Fixed `list index out of range` during 2FA verification and SMS code dispatch: `pyicloud_ipd` sets both `requires_2fa` and `requires_2sa` to `True` for HSA2 accounts, so `verify_mfa_code` and `send_mfa_sms` now check `requires_2fa` before `requires_2sa` and guard `trusted_devices` indexing.
+- Tracked selected SMS device ID in UI when verifying SMS-delivered 2FA codes.
+
 ## v1.1.1 (2026-12-04)
 - Fixed JXA `-[NSNull count]` exception on launch by passing `$()` (`nil`) instead of JS `null` to Objective-C `NSFileManager` / `NSString` APIs.
 - Fixed JXA nil-wrapper truthiness check (`isPresent`) and `$.NSApplication.sharedApplication` references in `app_window.js`.
