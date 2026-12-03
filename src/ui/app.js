@@ -1,0 +1,945 @@
+(() => {
+  const urlParams = new URLSearchParams(window.location.search);
+  const AUTH_TOKEN = urlParams.get("token") || "";
+  const hasNativeBridge = Boolean(
+    window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.native
+  );
+
+  const state = {
+    settings: {},
+    storage: {},
+    drives: [],
+    accounts: [],
+    auth: {},
+    telemetry: {},
+    runs: [],
+    automation: {},
+    galleryFilter: "all",
+    spacePlan: null,
+    modalItemPath: "",
+    pollTimer: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  function fmtBytes(bytes) {
+    const b = Number(bytes || 0);
+    if (b <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const i = Math.min(units.length - 1, Math.floor(Math.log(b) / Math.log(1024)));
+    return `${(b / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+  }
+
+  function fmtDuration(sec) {
+    if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return "--:--:--";
+    const total = Math.max(0, Math.floor(Number(sec)));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
+  }
+
+  function showToast(msg) {
+    const el = $("toastBanner");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.add("hidden"), 3200);
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({}, opts.headers || {});
+    if (AUTH_TOKEN) headers["X-Vault-Token"] = AUTH_TOKEN;
+    if (opts.body && typeof opts.body === "object" && !(opts.body instanceof FormData)) {
+      headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(opts.body);
+    }
+    const resp = await fetch(path, { ...opts, headers });
+    const text = await resp.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { raw: text };
+    }
+    if (!resp.ok) {
+      throw new Error(data.error || `Request failed (${resp.status})`);
+    }
+    return data;
+  }
+
+  function authedUrl(path) {
+    const sep = path.includes("?") ? "&" : "?";
+    return AUTH_TOKEN ? `${path}${sep}token=${encodeURIComponent(AUTH_TOKEN)}` : path;
+  }
+
+  function postNative(payload) {
+    if (hasNativeBridge) {
+      window.webkit.messageHandlers.native.postMessage(payload);
+      return true;
+    }
+    return false;
+  }
+
+  window.__onNativeFolderPicked = async (chosenPath) => {
+    if (!chosenPath) return;
+    try {
+      const res = await api("/api/settings", {
+        method: "POST",
+        body: { target_dir: chosenPath },
+      });
+      state.settings = res.settings;
+      state.storage = res.storage;
+      $("inputTargetDir").value = chosenPath;
+      renderStorageBar();
+      renderDrives();
+      showToast(`Destination set to ${chosenPath}`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  window.__onNativeFileSaved = (res) => {
+    if (res && res.ok) showToast(`Report saved to ${res.path}`);
+  };
+
+  function pickFolder() {
+    if (!postNative({ action: "pickFolder", currentPath: state.settings.target_dir || "/Volumes" })) {
+      switchTab("storage");
+      $("inputTargetDir").focus();
+      showToast("Enter or choose a storage path in Drives & Storage.");
+    }
+  }
+
+  // Navigation
+  function switchTab(tabName) {
+    document.querySelectorAll(".nav-item").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tabName);
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `tab-${tabName}`);
+    });
+    if (tabName === "gallery") loadGallery();
+    if (tabName === "verify") loadVerifyInitial();
+    if (tabName === "automation") loadAutomation();
+    if (tabName === "storage") refreshDrives();
+  }
+
+  // Theme
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme || "auto");
+    $("themeSelect").value = theme || "auto";
+  }
+
+  // Renderers
+  function renderStorageBar() {
+    const st = state.storage || {};
+    const path = state.settings.target_dir || st.target_path || "—";
+    $("dashDriveKind").textContent = st.is_internal ? "Internal" : "External";
+    $("dashDriveName").textContent = st.volume_name || "Storage";
+    $("dashDriveFree").textContent = st.free_bytes ? `${fmtBytes(st.free_bytes)} free` : "";
+    $("dashTargetPath").textContent = path;
+
+    const pct = Number(st.used_percent || 0);
+    $("kpiDrivePctBadge").textContent = `${pct.toFixed(1)}%`;
+    $("kpiDriveFreeVal").textContent = `${fmtBytes(st.free_bytes)} Free`;
+    $("kpiDriveSub").textContent = `${fmtBytes(st.used_bytes)} used of ${fmtBytes(st.total_bytes)}`;
+    const bar = $("kpiDriveBar");
+    bar.style.width = `${Math.min(100, pct)}%`;
+    bar.classList.toggle("high", pct >= 80 && pct < 92);
+    bar.classList.toggle("full", pct >= 92);
+  }
+
+  function renderTelemetry() {
+    const t = state.telemetry || {};
+    const st = t.state || "idle";
+    const pct = Number(t.progress_percent || 0);
+
+    // Sidebar status
+    $("sidebarStateText").textContent = st.replace("_", " ").toUpperCase();
+    $("sidebarPctText").textContent = `${pct.toFixed(0)}%`;
+    $("sidebarDot").className = `dot ${st}`;
+
+    $("phaseDetailText").textContent = t.phase_detail || "Ready";
+    $("sleepGuardBadge").textContent = state.settings.prevent_sleep ? "☕ Sleep Guard On" : "☕ Sleep Guard Off";
+
+    const busy = ["scanning", "running", "paused", "authenticating"].includes(st);
+    const paused = st === "paused";
+    $("btnDryRun").disabled = busy;
+    $("btnStartBackup").disabled = busy;
+    $("btnPauseBackup").classList.toggle("hidden", !busy || paused);
+    $("btnResumeBackup").classList.toggle("hidden", !paused);
+    $("btnCancelBackup").classList.toggle("hidden", !busy);
+
+    // Ring & hero progress
+    const circ = 314.159;
+    $("heroRingFg").style.strokeDashoffset = String(circ * (1 - Math.min(100, pct) / 100));
+    $("heroPct").textContent = `${pct.toFixed(1)}%`;
+    $("heroLinearBar").style.width = `${Math.min(100, pct)}%`;
+    $("heroItems").textContent = `${t.completed_items || 0} / ${t.total_items || 0}`;
+    $("heroBytes").textContent = `${fmtBytes(t.downloaded_bytes)} / ${fmtBytes(t.download_target_bytes)}`;
+    $("heroBreakdown").textContent = `${t.downloaded_items || 0} / ${t.skipped_items || 0} / ${t.failed_items || 0}`;
+
+    // Network & Disk KPIs
+    $("kpiNetSpeed").textContent = `${Number(t.net_mbytes_s || 0).toFixed(2)} MB/s`;
+    $("kpiNetSub").textContent = `${Number(t.net_mbps || 0).toFixed(1)} Mbps • Peak ${Number(t.peak_net_mbytes_s || 0).toFixed(2)} MB/s`;
+    $("kpiSysNet").textContent = `System RX: ${Number(t.sys_net_mbytes_s || 0).toFixed(2)} MB/s`;
+
+    $("kpiDiskSpeed").textContent = `${Number(t.disk_write_mbytes_s || 0).toFixed(2)} MB/s`;
+    $("kpiDiskSub").textContent = `Avg ${Number(t.avg_disk_mbytes_s || 0).toFixed(2)} • Peak ${Number(t.peak_disk_mbytes_s || 0).toFixed(2)} MB/s`;
+    if (t.last_drive_benchmark) {
+      const b = t.last_drive_benchmark;
+      $("kpiBenchNote").textContent = `Bench (${b.volume_name}): W ${b.write_mbytes_s} / R ${b.read_mbytes_s} MB/s`;
+    }
+
+    // Time KPIs
+    $("kpiElapsed").textContent = fmtDuration(t.elapsed_seconds);
+    $("kpiEta").textContent = t.eta_seconds != null ? fmtDuration(t.eta_seconds) : (st === "running" ? "Calculating…" : "--:--:--");
+    const bw = Number(state.settings.bandwidth_limit_mbps || 0);
+    $("kpiLimitNote").textContent = bw > 0 ? `Bandwidth Cap: ${bw} Mbps` : "Bandwidth: Unlimited";
+
+    // Current file
+    $("curFileBadge").textContent = (t.current_file_type || st).toUpperCase();
+    $("curFileName").textContent = t.current_file || "Waiting for transfer…";
+    const fpct = Number(t.current_file_percent || 0);
+    $("curFileBar").style.width = `${fpct}%`;
+    $("curFileBytes").textContent = `${fmtBytes(t.current_file_bytes)} / ${fmtBytes(t.current_file_total)}`;
+    $("curFilePct").textContent = `${fpct.toFixed(1)}%`;
+
+    // Error banner
+    const errBox = $("errorAlertBox");
+    if (t.error_message) {
+      errBox.textContent = t.error_message;
+      errBox.classList.remove("hidden");
+    } else {
+      errBox.classList.add("hidden");
+    }
+
+    renderSpeedChart(t.history || []);
+    renderPreflight(t.preflight_summary);
+    renderLiveLogs(t.logs || []);
+  }
+
+  function renderSpeedChart(history) {
+    const svg = $("speedChartSvg");
+    const W = 640;
+    const H = 190;
+    const padL = 38;
+    const padR = 12;
+    const padT = 14;
+    const padB = 22;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const maxVal = Math.max(
+      5,
+      ...history.map((h) => Math.max(h.net_mbytes_s || 0, h.disk_mbytes_s || 0))
+    );
+    const ceilVal = Math.ceil(maxVal * 1.15);
+
+    const gridLines = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
+      const y = padT + plotH * (1 - frac);
+      const label = (ceilVal * frac).toFixed(0);
+      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(148,163,184,0.16)" stroke-dasharray="3 3"/>
+              <text x="${padL - 6}" y="${y + 4}" text-anchor="end" fill="#94a3b8" font-size="10">${label}</text>`;
+    });
+
+    if (history.length < 2) {
+      svg.innerHTML = `${gridLines.join("")}<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#94a3b8" font-size="12">Live speed curve appears while backing up…</text>`;
+      return;
+    }
+
+    const stepX = plotW / Math.max(1, history.length - 1);
+    const pts = (key) =>
+      history
+        .map((h, i) => {
+          const x = padL + i * stepX;
+          const y = padT + plotH * (1 - Math.min(1, (h[key] || 0) / ceilVal));
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(" ");
+
+    const netPts = pts("net_mbytes_s");
+    const diskPts = pts("disk_mbytes_s");
+    const areaNet = `${padL},${padT + plotH} ${netPts} ${(padL + (history.length - 1) * stepX).toFixed(1)},${padT + plotH}`;
+
+    svg.innerHTML = `
+      ${gridLines.join("")}
+      <polygon points="${areaNet}" fill="rgba(56,189,248,0.14)"/>
+      <polyline points="${netPts}" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linejoin="round"/>
+      <polyline points="${diskPts}" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-dasharray="5 3"/>
+      <text x="${W - padR}" y="${H - 4}" text-anchor="end" fill="#94a3b8" font-size="10">Last ${history.length}s (MB/s)</text>
+    `;
+  }
+
+  function renderPreflight(pf) {
+    const card = $("preflightCard");
+    if (!pf) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+    const badge = $("preflightSpaceBadge");
+    badge.className = `badge ${pf.enough_space ? "ok" : "danger"}`;
+    badge.textContent = pf.enough_space
+      ? `Space OK (Post-Backup ${pf.projected_used_percent}%)`
+      : `Short by ${fmtBytes(pf.shortfall_bytes)}`;
+
+    $("preflightStatsGrid").innerHTML = `
+      <div class="pf-box"><div class="muted small">Total Scanned</div><strong class="mono-num">${pf.total_assets} items</strong></div>
+      <div class="pf-box"><div class="muted small">Photos / Videos / Live</div><strong class="mono-num">${pf.photo_count} / ${pf.video_count} / ${pf.live_photo_count}</strong></div>
+      <div class="pf-box"><div class="muted small">Already Backed Up</div><strong class="mono-num">${pf.already_backed_up_count} (${fmtBytes(pf.already_backed_up_bytes)})</strong></div>
+      <div class="pf-box"><div class="muted small">To Download</div><strong class="mono-num accent">${pf.to_download_count} (${fmtBytes(pf.to_download_bytes)})</strong></div>
+    `;
+
+    const rows = (pf.preview_items || []).slice(0, 80);
+    $("preflightPreviewBody").innerHTML = rows.length
+      ? rows
+          .map(
+            (r) =>
+              `<tr><td class="mono-text">${esc(r.filename)}</td><td>${esc(r.media_type)}</td><td class="mono-text small">${esc(r.rel_path)}</td><td class="mono-num">${fmtBytes(r.size_bytes)}</td></tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="muted">No missing items — backup is already up to date!</td></tr>`;
+  }
+
+  function renderLiveLogs(logs) {
+    const box = $("liveLogBox");
+    $("logCountLabel").textContent = `${logs.length} entries`;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+    box.innerHTML = logs
+      .map((l) => {
+        const dt = new Date(l.ts * 1000).toLocaleTimeString();
+        return `<div class="log-line ${esc(l.level)}"><span class="muted">[${dt}]</span><span>${esc(l.message)}</span></div>`;
+      })
+      .join("");
+    if (atBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  function renderDrives() {
+    const grid = $("drivesGrid");
+    const activeTarget = state.settings.target_dir || "";
+    grid.innerHTML = (state.drives || [])
+      .map((d) => {
+        const selected = activeTarget === d.suggested_path || activeTarget.startsWith(d.mount_point === "/" ? "/Users" : d.mount_point);
+        return `
+        <div class="card drive-card ${selected ? "selected" : ""}" data-path="${esc(d.suggested_path)}">
+          <div class="card-head">
+            <div>
+              <span class="drive-pill">${esc(d.kind)} • ${esc(d.protocol)}</span>
+              <div class="drive-title mt-sm">${esc(d.volume_name)}</div>
+            </div>
+            <span class="badge mono-num">${Number(d.used_percent).toFixed(1)}%</span>
+          </div>
+          <div class="mini-bar-track"><div class="mini-bar-fill" style="width:${Math.min(100, d.used_percent)}%"></div></div>
+          <div class="meta-row mt-sm small">
+            <span class="muted">${fmtBytes(d.free_bytes)} free of ${fmtBytes(d.total_bytes)}</span>
+            <span class="mono-text">${esc(d.filesystem)}</span>
+          </div>
+          <div class="mono-text small muted mt-sm">${esc(d.suggested_path)}</div>
+          <div class="mt-md">
+            <button class="btn ${selected ? "primary" : "secondary"} small-btn use-drive-btn" data-path="${esc(d.suggested_path)}">${selected ? "Selected" : "Use This Drive"}</button>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    grid.querySelectorAll(".use-drive-btn").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await window.__onNativeFolderPicked(btn.dataset.path);
+      });
+    });
+
+    // Populate automation drive selector
+    const sel = $("autoDriveSelect");
+    const curUuid = state.automation.mount_uuid || "";
+    sel.innerHTML = `<option value="">Any mounted destination drive</option>` + (state.drives || [])
+      .filter((d) => !d.is_internal)
+      .map((d) => `<option value="${esc(d.volume_uuid)}" data-name="${esc(d.volume_name)}" ${d.volume_uuid === curUuid ? "selected" : ""}>${esc(d.volume_name)} (${fmtBytes(d.free_bytes)} free)</option>`)
+      .join("");
+  }
+
+  function renderAuthAndAccounts() {
+    const auth = state.auth || {};
+    const acct = auth.account;
+    if (acct) {
+      $("sidebarAccountMini").textContent = acct.apple_id;
+      $("authHeaderBadge").textContent = auth.authenticated ? `☁️ ${acct.apple_id}` : `🔒 ${acct.apple_id} (Sign-in needed)`;
+      $("authHeaderBadge").className = `badge ${auth.authenticated ? "ok" : "warning"}`;
+    } else {
+      $("sidebarAccountMini").textContent = "No Apple ID signed in";
+      $("authHeaderBadge").textContent = "Not Signed In";
+      $("authHeaderBadge").className = "badge warning";
+    }
+
+    // MFA card
+    const mfaCard = $("mfaCard");
+    if (auth.requires_mfa && auth.mfa) {
+      mfaCard.classList.remove("hidden");
+      $("mfaErrorBox").textContent = auth.mfa.error || "";
+      const devs = auth.mfa.devices || [];
+      const devSig = JSON.stringify(devs);
+      if ($("mfaDevicesBox").dataset.sig !== devSig) {
+        $("mfaDevicesBox").dataset.sig = devSig;
+        $("mfaDevicesBox").innerHTML = devs.length
+          ? `<div class="small muted mb-xs">Or send SMS code to:</div>` +
+            devs
+              .map(
+                (d) =>
+                  `<button class="btn secondary small-btn sms-btn" data-id="${esc(d.id)}" style="margin:4px 6px 0 0">SMS ${esc(d.label)}</button>`
+              )
+              .join("")
+          : "";
+        $("mfaDevicesBox").querySelectorAll(".sms-btn").forEach((b) => {
+          b.addEventListener("click", async () => {
+            try {
+              const res = await api("/api/accounts/sms", {
+                method: "POST",
+                body: { account_id: auth.mfa.account_id, device_id: b.dataset.id },
+              });
+              showToast(res.ok ? "SMS verification code sent." : res.error);
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+        });
+      }
+    } else {
+      mfaCard.classList.add("hidden");
+      $("mfaDevicesBox").dataset.sig = "";
+    }
+
+    // Accounts list
+    const acctsSig = JSON.stringify((state.accounts || []).map((a) => [a.id, a.is_active, a.apple_id, a.domain, a.adp_web_access]));
+    if ($("accountsListBox").dataset.sig === acctsSig) return;
+    $("accountsListBox").dataset.sig = acctsSig;
+    $("accountsListBox").innerHTML = (state.accounts || []).length
+      ? state.accounts
+          .map(
+            (a) => `
+          <div class="acct-row ${a.is_active ? "active" : ""}">
+            <div>
+              <strong>${esc(a.label || a.apple_id)}</strong>
+              <div class="small muted">${esc(a.apple_id)} • .${esc(a.domain)} ${a.adp_web_access ? "• ADP" : ""}</div>
+            </div>
+            <div class="btn-group">
+              ${a.is_active ? `<span class="badge ok">Active</span>` : `<button class="btn secondary small-btn act-btn" data-id="${a.id}">Switch</button>`}
+              <button class="btn danger small-btn del-acct-btn" data-id="${a.id}">Remove</button>
+            </div>
+          </div>`
+          )
+          .join("")
+      : `<div class="muted small">No accounts saved yet. Sign in on the left.</div>`;
+
+    $("accountsListBox").querySelectorAll(".act-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const res = await api("/api/accounts/activate", { method: "POST", body: { account_id: Number(b.dataset.id) } });
+        state.accounts = res.accounts;
+        state.auth = res.auth;
+        renderAuthAndAccounts();
+      });
+    });
+    $("accountsListBox").querySelectorAll(".del-acct-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const res = await api(`/api/accounts/${b.dataset.id}`, { method: "DELETE" });
+        state.accounts = res.accounts;
+        state.auth = res.auth;
+        renderAuthAndAccounts();
+      });
+    });
+  }
+
+  function hydrateSettingsForms() {
+    const s = state.settings || {};
+    $("inputTargetDir").value = s.target_dir || "";
+    $("fltFolderPreset").value = s.folder_preset || "ymd";
+    $("fltFolderStructure").value = s.folder_structure || "{:%Y/%m/%d}";
+    $("fltSize").value = s.size || "original";
+    $("fltRawPolicy").value = s.raw_policy || "as-is";
+    $("fltLpSize").value = s.live_photo_size || "original";
+    $("fltLpPolicy").value = s.live_photo_mov_policy || "suffix";
+    $("fltPhotos").checked = Boolean(s.include_photos);
+    $("fltVideos").checked = Boolean(s.include_videos);
+    $("fltLive").checked = Boolean(s.include_live_photos);
+    $("fltScreenshots").checked = Boolean(s.include_screenshots);
+    $("fltExif").checked = Boolean(s.set_exif_datetime);
+    $("fltXmp").checked = Boolean(s.xmp_sidecar);
+    $("fltUnicode").checked = Boolean(s.keep_unicode);
+    $("fltSleep").checked = Boolean(s.prevent_sleep);
+    $("fltRecent").value = s.recent_limit || 0;
+    $("fltUntilFound").value = s.until_found || 0;
+    $("fltCreatedAfter").value = s.created_after || "";
+    $("fltCreatedBefore").value = s.created_before || "";
+    $("fltExclude").value = s.exclude_patterns || "";
+    const bw = Number(s.bandwidth_limit_mbps || 0);
+    $("bwSlider").value = bw;
+    $("bwLabel").textContent = bw > 0 ? `${bw} Mbps` : "Unlimited";
+    updateFolderPreview();
+    applyTheme(s.theme || "auto");
+  }
+
+  function updateFolderPreview() {
+    const fmt = ($("fltFolderStructure").value || "{:%Y/%m/%d}").trim();
+    const album = $("selAlbum").value || "Vacation";
+    let rel = "2026/12/04";
+    if (fmt.toLowerCase() === "none") rel = "";
+    else {
+      rel = fmt
+        .replace("{album}", album)
+        .replace("{:%Y/%m/%d}", "2026/12/04")
+        .replace("{:%Y/%m}", "2026/12")
+        .replace("{:%Y}", "2026");
+    }
+    $("folderPreviewPath").textContent = `Preview: ${state.settings.target_dir || "/Volumes/SSD/iCloud Vault"}/${rel ? rel + "/" : ""}IMG_1024.HEIC`;
+  }
+
+  function renderRunsHistory() {
+    $("runsHistoryBody").innerHTML = (state.runs || []).length
+      ? state.runs
+          .map(
+            (r) => `<tr>
+              <td class="small">${new Date(r.started_at * 1000).toLocaleString()}</td>
+              <td><span class="badge ${r.status === "completed" ? "ok" : r.status === "error" ? "danger" : ""}">${esc(r.status)}</span></td>
+              <td class="mono-num">${r.completed_items} (${fmtBytes(r.downloaded_bytes)})</td>
+              <td class="mono-num">${Number(r.avg_net_mbps || 0).toFixed(1)} Mbps</td>
+              <td class="mono-num">${fmtDuration(r.elapsed_seconds)}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="5" class="muted">No backup runs recorded yet.</td></tr>`;
+  }
+
+  async function refreshDrives() {
+    const res = await api("/api/storage/drives");
+    state.drives = res.drives || [];
+    renderDrives();
+  }
+
+  async function loadVerifyInitial() {
+    const [runsRes, failRes] = await Promise.all([api("/api/runs"), api("/api/verify/failed")]);
+    state.runs = runsRes.runs || [];
+    renderRunsHistory();
+    const failed = failRes.failed_items || [];
+    $("audFailed").textContent = String(failed.length);
+    if (failed.length) {
+      $("auditIssuesBody").innerHTML = failed
+        .map((f) => `<tr><td class="mono-text">${esc(f.rel_path)}</td><td class="danger-text">${esc(f.error_msg || "Failed")}</td></tr>`)
+        .join("");
+    }
+  }
+
+  async function loadGallery() {
+    const q = $("gallerySearch").value || "";
+    const res = await api(`/api/gallery/items?filter=${encodeURIComponent(state.galleryFilter)}&q=${encodeURIComponent(q)}&limit=150`);
+    const items = res.items || [];
+    $("galleryCountNote").textContent = `Showing ${items.length} of ${res.total} backed-up items in ${res.target_dir}`;
+    $("galleryGrid").innerHTML = items.length
+      ? items
+          .map(
+            (it) => `
+          <div class="gal-item" data-rel="${esc(it.rel_path)}" data-full="${esc(it.full_path)}" data-type="${esc(it.media_type)}" data-size="${it.size_bytes}" data-sha="${esc(it.sha256)}">
+            <img loading="lazy" src="${authedUrl(`/api/gallery/thumb?path=${encodeURIComponent(it.rel_path)}`)}" alt="${esc(it.filename)}" />
+            <span class="gal-badge">${it.media_type === "video" ? "VIDEO" : it.media_type === "live" ? "LIVE" : "IMG"}</span>
+            <div class="gal-cap">${esc(it.filename)}</div>
+          </div>`
+          )
+          .join("")
+      : `<div class="muted small" style="padding:18px">No backed-up media found in destination yet.</div>`;
+
+    $("galleryGrid").querySelectorAll(".gal-item").forEach((card) => {
+      card.addEventListener("click", () => {
+        state.modalItemPath = card.dataset.full;
+        const rel = card.dataset.rel;
+        const mtype = card.dataset.type;
+        const url = authedUrl(`/api/gallery/media?path=${encodeURIComponent(rel)}`);
+        $("modalTitle").textContent = rel;
+        $("modalMeta").textContent = `${fmtBytes(card.dataset.size)}${card.dataset.sha ? " • SHA-256: " + card.dataset.sha.slice(0, 16) + "…" : ""}`;
+        $("modalMediaBody").innerHTML =
+          mtype === "photo"
+            ? `<img src="${url}" alt="${esc(rel)}" />`
+            : `<video src="${url}" controls autoplay playsinline></video>`;
+        $("mediaModal").classList.remove("hidden");
+      });
+    });
+  }
+
+  async function loadAutomation() {
+    const res = await api("/api/automation");
+    state.automation = res;
+    $("autoEnabled").checked = Boolean(res.enabled);
+    $("autoOnMount").checked = Boolean(res.on_mount);
+    $("autoSchedule").value = res.schedule || "daily";
+    $("autoHour").value = res.hour ?? 2;
+    $("autoMinute").value = res.minute ?? 0;
+    $("autoStatusNote").textContent = res.plist_exists
+      ? `Active macOS LaunchAgent installed at ${res.plist_path}`
+      : "No LaunchAgent currently installed.";
+    $("autoLogBox").textContent = res.recent_log || "No background runs logged yet.";
+    renderDrives();
+  }
+
+  async function exportReport(fmt) {
+    if (hasNativeBridge) {
+      const data = await api(`/api/report/export?format=${fmt}&raw=1`);
+      postNative({ action: "saveFile", filename: data.filename, content: data.content });
+    } else {
+      window.open(authedUrl(`/api/report/export?format=${fmt}`), "_blank");
+    }
+  }
+
+  // Event Wiring
+  function bindEvents() {
+    document.querySelectorAll(".nav-item").forEach((b) =>
+      b.addEventListener("click", () => switchTab(b.dataset.tab))
+    );
+
+    $("themeSelect").addEventListener("change", async (e) => {
+      applyTheme(e.target.value);
+      await api("/api/settings", { method: "POST", body: { theme: e.target.value } });
+    });
+
+    $("btnPickFolderDash").addEventListener("click", pickFolder);
+    $("btnPickFolderStorage").addEventListener("click", pickFolder);
+
+    $("btnDryRun").addEventListener("click", async () => {
+      try {
+        await api("/api/backup/dry-run", { method: "POST" });
+        showToast("Started Pre-Flight Dry Run scan…");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("btnStartBackup").addEventListener("click", async () => {
+      try {
+        await api("/api/backup/start", { method: "POST", body: { use_cached_plan: false } });
+        showToast("Backup started!");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("btnStartFromPreflight").addEventListener("click", async () => {
+      try {
+        await api("/api/backup/start", { method: "POST", body: { use_cached_plan: true } });
+        showToast("Starting verified Pre-Flight queue…");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("btnPauseBackup").addEventListener("click", () => api("/api/backup/pause", { method: "POST" }));
+    $("btnResumeBackup").addEventListener("click", () => api("/api/backup/resume", { method: "POST" }));
+    $("btnCancelBackup").addEventListener("click", () => api("/api/backup/cancel", { method: "POST" }));
+
+    const runBench = async (outEl) => {
+      try {
+        showToast("Running 32 MB drive write/read benchmark…");
+        const res = await api("/api/storage/benchmark", { method: "POST", body: { size_mb: 32 } });
+        const msg = `${res.volume_name}: Write ${res.write_mbytes_s} MB/s • Read ${res.read_mbytes_s} MB/s`;
+        if (outEl) outEl.textContent = msg;
+        showToast(msg);
+      } catch (err) {
+        showToast(err.message);
+      }
+    };
+    $("btnQuickBench").addEventListener("click", () => runBench(null));
+    $("btnRunBenchStorage").addEventListener("click", () => runBench($("benchResultBox")));
+
+    $("btnRefreshDrives").addEventListener("click", refreshDrives);
+    $("btnSaveTargetDir").addEventListener("click", () => window.__onNativeFolderPicked($("inputTargetDir").value));
+
+    // Account & 2FA
+    $("btnSignIn").addEventListener("click", async () => {
+      const fb = $("authFeedback");
+      fb.textContent = "Connecting to iCloud…";
+      try {
+        const res = await api("/api/accounts/auth", {
+          method: "POST",
+          body: {
+            label: $("acctLabel").value,
+            apple_id: $("acctAppleId").value,
+            password: $("acctPassword").value || null,
+            domain: $("acctDomain").value,
+            default_library: $("acctLibrary").value,
+            save_in_keychain: $("acctSaveKeychain").checked,
+            adp_web_access: $("acctAdp").checked,
+          },
+        });
+        state.accounts = res.accounts || [];
+        state.auth = res;
+        $("acctPassword").value = "";
+        renderAuthAndAccounts();
+        fb.textContent = res.authenticated ? "Signed in and ready!" : (res.error || "Enter 6-digit 2FA code.");
+      } catch (err) {
+        fb.textContent = err.message;
+      }
+    });
+
+    $("btnVerifyMfa").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/accounts/mfa", {
+          method: "POST",
+          body: { code: $("mfaCodeInput").value },
+        });
+        state.accounts = res.accounts || state.accounts;
+        state.auth = res;
+        renderAuthAndAccounts();
+        if (res.authenticated) {
+          $("mfaCodeInput").value = "";
+          showToast("Two-Factor Authentication verified!");
+        }
+      } catch (err) {
+        $("mfaErrorBox").textContent = err.message;
+      }
+    });
+
+    $("btnLoadLibraries").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/icloud/libraries");
+        const libs = res.libraries || [];
+        $("selLibrary").innerHTML = libs
+          .map((l) => `<option value="${esc(l.name)}">${esc(l.name)} (${esc(l.type)})</option>`)
+          .join("");
+        const updateAlbums = () => {
+          const libName = $("selLibrary").value;
+          const albs = (res.albums && res.albums[libName]) || [];
+          $("selAlbum").innerHTML = `<option value="">Whole Library (All Photos &amp; Videos)</option>` +
+            albs.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
+        };
+        $("selLibrary").onchange = updateAlbums;
+        updateAlbums();
+        showToast("Loaded iCloud libraries & albums.");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("bwSlider").addEventListener("input", (e) => {
+      const v = Number(e.target.value);
+      $("bwLabel").textContent = v > 0 ? `${v} Mbps` : "Unlimited";
+    });
+
+    $("btnSaveScope").addEventListener("click", async () => {
+      const res = await api("/api/settings", {
+        method: "POST",
+        body: {
+          library: $("selLibrary").value,
+          album: $("selAlbum").value,
+          bandwidth_limit_mbps: Number($("bwSlider").value),
+        },
+      });
+      state.settings = res.settings;
+      showToast("Scope & bandwidth cap saved.");
+    });
+
+    // Filters
+    const presetMap = {
+      ymd: "{:%Y/%m/%d}",
+      ym: "{:%Y/%m}",
+      y: "{:%Y}",
+      album: "{album}/{:%Y/%m}",
+      none: "none",
+    };
+    $("fltFolderPreset").addEventListener("change", (e) => {
+      if (presetMap[e.target.value]) $("fltFolderStructure").value = presetMap[e.target.value];
+      updateFolderPreview();
+    });
+    $("fltFolderStructure").addEventListener("input", updateFolderPreview);
+
+    $("btnSaveFilters").addEventListener("click", async () => {
+      const res = await api("/api/settings", {
+        method: "POST",
+        body: {
+          folder_preset: $("fltFolderPreset").value,
+          folder_structure: $("fltFolderStructure").value,
+          size: $("fltSize").value,
+          raw_policy: $("fltRawPolicy").value,
+          live_photo_size: $("fltLpSize").value,
+          live_photo_mov_policy: $("fltLpPolicy").value,
+          include_photos: $("fltPhotos").checked,
+          include_videos: $("fltVideos").checked,
+          include_live_photos: $("fltLive").checked,
+          include_screenshots: $("fltScreenshots").checked,
+          set_exif_datetime: $("fltExif").checked,
+          xmp_sidecar: $("fltXmp").checked,
+          keep_unicode: $("fltUnicode").checked,
+          prevent_sleep: $("fltSleep").checked,
+          recent_limit: Number($("fltRecent").value || 0),
+          until_found: Number($("fltUntilFound").value || 0),
+          created_after: $("fltCreatedAfter").value,
+          created_before: $("fltCreatedBefore").value,
+          exclude_patterns: $("fltExclude").value,
+        },
+      });
+      state.settings = res.settings;
+      showToast("Backup rules saved.");
+    });
+
+    // Verify & Reports
+    $("btnRunAudit").addEventListener("click", async () => {
+      try {
+        showToast("Running SHA-256 & size integrity audit…");
+        const res = await api("/api/verify/audit", { method: "POST", body: { compute_hashes: true } });
+        $("audTotal").textContent = String(res.total_checked);
+        $("audOk").textContent = String(res.verified_ok);
+        $("audIssues").textContent = String(res.missing_count + res.size_mismatch_count + res.hash_mismatch_count);
+        $("audFailed").textContent = String(res.failed_count);
+        const combined = [
+          ...(res.issues || []).map((i) => ({ p: i.rel_path, r: i.reason })),
+          ...(res.failed_items || []).map((f) => ({ p: f.rel_path, r: f.error_msg || "Download failed" })),
+        ];
+        $("auditIssuesBody").innerHTML = combined.length
+          ? combined.map((x) => `<tr><td class="mono-text">${esc(x.p)}</td><td class="danger-text">${esc(x.r)}</td></tr>`).join("")
+          : `<tr><td colspan="2" class="accent">All ${res.verified_ok} files verified intact!</td></tr>`;
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("btnRetryFailed").addEventListener("click", async () => {
+      try {
+        await api("/api/backup/retry-failed", { method: "POST" });
+        switchTab("dashboard");
+        showToast("Retrying failed items…");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $("btnExportCsv").addEventListener("click", () => exportReport("csv"));
+    $("btnExportJson").addEventListener("click", () => exportReport("json"));
+
+    // Gallery & Space Saver
+    document.querySelectorAll("[data-gfilter]").forEach((b) => {
+      b.addEventListener("click", () => {
+        document.querySelectorAll("[data-gfilter]").forEach((x) => x.classList.remove("active"));
+        b.classList.add("active");
+        state.galleryFilter = b.dataset.gfilter;
+        loadGallery();
+      });
+    });
+    $("btnRefreshGallery").addEventListener("click", loadGallery);
+    $("gallerySearch").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") loadGallery();
+    });
+    $("btnCloseModal").addEventListener("click", () => {
+      $("mediaModal").classList.add("hidden");
+      $("modalMediaBody").innerHTML = "";
+    });
+    $("btnRevealFinder").addEventListener("click", () => {
+      if (!postNative({ action: "revealInFinder", path: state.modalItemPath })) {
+        showToast(`Path: ${state.modalItemPath}`);
+      }
+    });
+
+    $("btnSpacePreview").addEventListener("click", async () => {
+      try {
+        showToast("Scanning iCloud vs verified local files…");
+        const res = await api("/api/space-saver/preview", {
+          method: "POST",
+          body: { older_than_days: Number($("spaceDays").value || 90), limit: 200 },
+        });
+        state.spacePlan = res;
+        $("spacePreviewBox").classList.remove("hidden");
+        $("spaceSummaryBanner").textContent =
+          `Dry Run: Found ${res.candidate_count} items safely backed up on disk older than ${res.older_than_days} days (${fmtBytes(res.reclaimable_bytes)} reclaimable). Type "${res.candidate_count}" below to move them to iCloud Recently Deleted.`;
+        $("spacePreviewBody").innerHTML = (res.candidates || [])
+          .map(
+            (c) => `<tr><td class="mono-text">${esc(c.filename)}</td><td class="mono-text small">${esc(c.local_rel_path)}</td><td class="mono-num">${fmtBytes(c.size_bytes)}</td></tr>`
+          )
+          .join("");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("btnSpaceExecute").addEventListener("click", async () => {
+      if (!state.spacePlan) return;
+      try {
+        const res = await api("/api/space-saver/execute", {
+          method: "POST",
+          body: {
+            confirmation_token: state.spacePlan.confirmation_token,
+            typed_count: $("spaceTypedConfirm").value,
+          },
+        });
+        $("spacePreviewBox").classList.add("hidden");
+        $("spaceTypedConfirm").value = "";
+        state.spacePlan = null;
+        showToast(`Moved ${res.deleted} items to iCloud Recently Deleted.`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    // Automation
+    $("btnSaveAutomation").addEventListener("click", async () => {
+      try {
+        const selOpt = $("autoDriveSelect").selectedOptions[0];
+        const res = await api("/api/automation", {
+          method: "POST",
+          body: {
+            enabled: $("autoEnabled").checked,
+            on_mount: $("autoOnMount").checked,
+            mount_uuid: $("autoDriveSelect").value,
+            mount_name: selOpt ? (selOpt.dataset.name || "") : "",
+            schedule: $("autoSchedule").value,
+            hour: Number($("autoHour").value || 2),
+            minute: Number($("autoMinute").value || 0),
+          },
+        });
+        state.automation = res;
+        await loadAutomation();
+        showToast(res.enabled ? "macOS Auto-Backup LaunchAgent installed!" : "Auto-Backup disabled.");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  }
+
+  async function pollTelemetry() {
+    try {
+      const snap = await api("/api/telemetry");
+      state.telemetry = snap;
+      if (snap.storage) state.storage = snap.storage;
+      if (snap.auth) state.auth = snap.auth;
+      renderStorageBar();
+      renderTelemetry();
+      renderAuthAndAccounts();
+    } catch {}
+  }
+
+  async function init() {
+    bindEvents();
+    try {
+      const boot = await api("/api/bootstrap");
+      state.settings = boot.settings || {};
+      state.storage = boot.storage || {};
+      state.drives = boot.drives || [];
+      state.accounts = boot.accounts || [];
+      state.auth = boot.auth || {};
+      state.runs = boot.runs || [];
+      state.telemetry = boot.telemetry || {};
+      state.automation = boot.automation || {};
+
+      hydrateSettingsForms();
+      renderStorageBar();
+      renderDrives();
+      renderAuthAndAccounts();
+      renderTelemetry();
+      renderRunsHistory();
+    } catch (err) {
+      showToast(`Startup error: ${err.message}`);
+    }
+    state.pollTimer = setInterval(pollTelemetry, 900);
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

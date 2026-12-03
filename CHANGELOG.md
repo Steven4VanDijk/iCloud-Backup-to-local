@@ -1,0 +1,9 @@
+# Changelog
+
+## v1.1 (2026-12-04)
+- Switched `.app` launcher from shell script + `osascript` to a native universal (`arm64` + `x86_64`) Mach-O stay-open Cocoa applet built via `osacompile -l JavaScript -s` and ad-hoc signed with `codesign`, fixing Dock icon bouncing on launch.
+- Added `--port 0 --port-file` dynamic port handoff in `backend.server` and `NSTask` process supervision in `app_window.js` with fallback error alerts and `~/Library/Logs/iCloudVault/app_backend.log` logging.
+- Updated `CFBundleShortVersionString` to `1.1.0` (`CFBundleVersion` `2`) and verified bundle signature & tests.
+
+## v1.0 (2026-12-04)
+- Initial release of iCloud Vault macOS app with `icloudpd` (`1.35.0`) / `pyicloud_ipd` backend, native `WKWebView` GUI, live progress %, network & drive speed telemetry, drive usage %, elapsed/ETA timers, internal/external drive selection, Pre-Flight dry-run scan, incremental `.part` resume, SHA-256 verification & CSV/JSON reports, in-app gallery & dry-run Space Saver, multi-account 2FA/Keychain support, and `LaunchAgent` auto-backup.

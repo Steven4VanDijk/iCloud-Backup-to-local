@@ -1,0 +1,369 @@
+"""Comprehensive tests for iCloud Vault backend, engine, telemetry, gallery, and API."""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import hashlib
+import io
+import json
+import os
+import plistlib
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import zlib
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+SRC_DIR = ROOT_DIR / "src"
+sys.path.insert(0, str(SRC_DIR))
+
+from backend.backup_engine import BackupEngine, TokenBucketLimiter, _format_relative_dir
+from backend.gallery_and_cleaner import GalleryAndCleaner
+from backend.server import create_app
+from backend.state_db import StateDB
+from backend.storage import benchmark_drive_speed, check_mount_intact, inspect_storage_path, list_storage_drives
+from backend.telemetry import TelemetryTracker
+from pyicloud_ipd.item_type import AssetItemType
+from pyicloud_ipd.version_size import AssetVersionSize, LivePhotoVersionSize
+
+
+def _make_tiny_png(path: Path) -> bytes:
+    """Create a valid 4x4 RGBA PNG on disk and return its bytes."""
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
+
+    raw = b"".join(b"\x00" + (b"\x20\x80\xff\xff" * 4) for _ in range(4))
+    ihdr = struct.pack("!IIBBBBB", 4, 4, 8, 6, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    path.write_bytes(png)
+    return png
+
+
+class _FakeResponse:
+    def __init__(self, data: bytes, start: int = 0) -> None:
+        self._slice = data[start:]
+        self.ok = True
+        self.status_code = 206 if start > 0 else 200
+        self.headers = {
+            "Content-Range": f"bytes {start}-{len(data) - 1}/{len(data)}",
+            "Content-Length": str(len(self._slice)),
+        }
+
+    def iter_content(self, chunk_size: int = 65536):
+        for i in range(0, len(self._slice), chunk_size):
+            yield self._slice[i : i + chunk_size]
+
+    def close(self) -> None:
+        pass
+
+
+class _FakeVersion:
+    def __init__(self, payload: bytes, url: str = "https://example.invalid/asset", vtype: str = "public.jpeg") -> None:
+        self.size = len(payload)
+        self.url = url
+        self.type = vtype
+        self.checksum = base64.b64encode(hashlib.md5(payload).digest()).decode()
+        self._payload = payload
+
+
+class _FakePhotoAsset:
+    def __init__(
+        self,
+        asset_id: str,
+        filename: str,
+        payload: bytes,
+        created: datetime.datetime,
+        item_type: AssetItemType = AssetItemType.IMAGE,
+        is_screenshot: bool = False,
+        live_payload: bytes | None = None,
+    ) -> None:
+        self.id = asset_id
+        self._filename = filename
+        self.size = len(payload)
+        self.created = created
+        self.item_type = item_type
+        self.item_type_extension = "MOV" if item_type == AssetItemType.MOVIE else "JPG"
+        self.is_screenshot = is_screenshot
+        self._payload = payload
+        self._versions_map = {AssetVersionSize.ORIGINAL: _FakeVersion(payload)}
+        if live_payload is not None:
+            self._versions_map[LivePhotoVersionSize.ORIGINAL] = _FakeVersion(live_payload, url="https://example.invalid/live", vtype="com.apple.quicktime-movie")
+        self._asset_record = {
+            "recordName": asset_id,
+            "recordChangeTag": "tag1",
+            "fields": {},
+        }
+
+    def calculate_filename(self) -> str:
+        return self._filename
+
+    def versions_with_raw_policy(self, _raw_policy):
+        return self._versions_map
+
+    def download(self, _session, url: str, start: int = 0):
+        for ver in self._versions_map.values():
+            if ver.url == url:
+                return _FakeResponse(ver._payload, start=start)
+        return _FakeResponse(self._payload, start=start)
+
+
+class _FakeAlbum:
+    def __init__(self, assets: list[_FakePhotoAsset]) -> None:
+        self._assets = assets
+
+    def __iter__(self):
+        return iter(self._assets)
+
+    def __len__(self) -> int:
+        return len(self._assets)
+
+
+class _FakeLibrary:
+    def __init__(self, assets: list[_FakePhotoAsset]) -> None:
+        self.all = _FakeAlbum(assets)
+        self.albums = {"Vacation": _FakeAlbum(assets[:1])}
+        self.zone_id = {"zoneName": "PrimarySync"}
+        self.service_endpoint = "https://example.invalid"
+        self.params = {}
+        self.session = None
+
+
+class _FakePhotosService:
+    def __init__(self, assets: list[_FakePhotoAsset]) -> None:
+        lib = _FakeLibrary(assets)
+        self.private_libraries = {"PrimarySync": lib}
+        self.shared_libraries = {}
+        self.all = lib.all
+        self.albums = lib.albums
+        self.session = None
+
+
+class _FakePyiCloudService:
+    requires_2fa = False
+    requires_2sa = False
+
+    def __init__(self, assets: list[_FakePhotoAsset]) -> None:
+        self.photos = _FakePhotosService(assets)
+
+    def authenticate(self) -> None:
+        pass
+
+
+class ICloudVaultTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmp.name)
+        os.environ["ICLOUD_VAULT_DATA_DIR"] = str(self.tmp_path / "app_data")
+        os.environ["ICLOUD_VAULT_THUMB_DIR"] = str(self.tmp_path / "thumbs")
+        os.environ["ICLOUD_VAULT_NO_NOTIFY"] = "1"
+        self.backup_dir = self.tmp_path / "backup_dest"
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        self.db = StateDB()
+        self.db.update_settings({"target_dir": str(self.backup_dir)})
+
+    def tearDown(self) -> None:
+        os.environ.pop("ICLOUD_VAULT_DATA_DIR", None)
+        os.environ.pop("ICLOUD_VAULT_THUMB_DIR", None)
+        os.environ.pop("ICLOUD_VAULT_NO_NOTIFY", None)
+        self.tmp.cleanup()
+
+    def test_state_db_accounts_and_settings(self) -> None:
+        a1 = self.db.upsert_account("alice@icloud.com", label="Alice", domain="com")
+        a2 = self.db.upsert_account("bob@icloud.com", label="Bob", domain="cn", set_active=True)
+        self.assertEqual(self.db.get_active_account()["id"], a2["id"])
+        self.db.set_active_account(a1["id"])
+        self.assertEqual(self.db.get_active_account()["apple_id"], "alice@icloud.com")
+        self.db.delete_account(a1["id"])
+        self.assertEqual(self.db.get_active_account()["id"], a2["id"])
+
+    def test_storage_inspect_mount_safety_and_benchmark(self) -> None:
+        info = inspect_storage_path(str(self.backup_dir))
+        self.assertTrue(info["writable"])
+        self.assertGreater(info["free_bytes"], 0)
+        self.assertGreaterEqual(info["used_percent"], 0.0)
+
+        drives = list_storage_drives()
+        self.assertTrue(len(drives) >= 1)
+
+        ok, _ = check_mount_intact("/Volumes/DefinitelyUnmountedDriveXYZ/iCloud", 123, "/Volumes/DefinitelyUnmountedDriveXYZ")
+        self.assertFalse(ok)
+
+        bench = benchmark_drive_speed(str(self.backup_dir), size_mb=8)
+        self.assertGreater(bench["write_mbytes_s"], 0)
+        self.assertGreater(bench["read_mbytes_s"], 0)
+        # Ensure temp benchmark file was cleaned up
+        leftover = [p for p in self.backup_dir.iterdir() if p.name.startswith(".icloudvault_speedtest")]
+        self.assertEqual(leftover, [])
+
+    def test_telemetry_elapsed_pause_and_eta(self) -> None:
+        t = TelemetryTracker()
+        t.download_target_bytes = 10_000_000
+        t.total_items = 2
+        t.set_state("running", "Downloading")
+        t.net_ema_bytes_s = 2_000_000.0
+        t.add_network_bytes(2_000_000)
+        t.add_disk_bytes(2_000_000)
+        time.sleep(0.15)
+        snap1 = t.snapshot()
+        self.assertAlmostEqual(snap1["progress_percent"], 20.0, delta=0.2)
+        self.assertGreater(snap1["elapsed_seconds"], 0.0)
+        self.assertAlmostEqual(snap1["eta_seconds"], 4.0, delta=0.3)
+
+        t.set_state("paused", "Paused")
+        e_paused = t.snapshot()["elapsed_seconds"]
+        time.sleep(0.15)
+        self.assertAlmostEqual(t.snapshot()["elapsed_seconds"], e_paused, delta=0.05)
+
+    def test_folder_templates_and_rate_limiter(self) -> None:
+        dt = datetime.datetime(2026, 12, 4, 15, 30, tzinfo=datetime.timezone.utc)
+        self.assertEqual(_format_relative_dir("{:%Y/%m/%d}", dt, ""), "2026/12/04")
+        self.assertEqual(_format_relative_dir("{album}/{:%Y}", dt, "Japan Trip"), "Japan Trip/2026")
+        self.assertEqual(_format_relative_dir("none", dt, ""), "")
+
+        limiter = TokenBucketLimiter(10.0)
+        cancel = threading.Event()
+        pause = threading.Event()
+        t0 = time.monotonic()
+        limiter.consume(32768, cancel, pause)
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+    def test_dry_run_backup_audit_gallery_and_space_saver(self) -> None:
+        t = TelemetryTracker()
+        t.start_sampler()
+        engine = BackupEngine(self.db, t)
+        gallery = GalleryAndCleaner(self.db, engine)
+
+        acct = self.db.upsert_account("tester@icloud.com", label="Tester")
+        png_bytes = _make_tiny_png(self.tmp_path / "sample.png")
+        vid_bytes = b"FAKE_MOV_DATA_" * 5000
+        live_bytes = b"FAKE_LIVE_MOV_" * 1000
+        old_dt = datetime.datetime(2025, 1, 15, 10, 0, tzinfo=datetime.timezone.utc)
+
+        assets = [
+            _FakePhotoAsset("asset-1", "IMG_0001.JPG", png_bytes, old_dt, AssetItemType.IMAGE, live_payload=live_bytes),
+            _FakePhotoAsset("asset-2", "VID_0002.MOV", vid_bytes, old_dt, AssetItemType.MOVIE),
+        ]
+        fake_icloud = _FakePyiCloudService(assets)
+
+        try:
+            with patch.object(engine, "_ensure_icloud_session", return_value=(acct, fake_icloud)):
+                engine.start_dry_run(acct["id"])
+                while engine.is_busy():
+                    time.sleep(0.05)
+
+                snap_dry = t.snapshot()
+                self.assertEqual(snap_dry["state"], "completed")
+                pf = snap_dry["preflight_summary"]
+                self.assertEqual(pf["to_download_count"], 3)  # JPG + Live MOV + Video
+                self.assertTrue(pf["enough_space"])
+
+                # Execute real backup using cached preflight plan
+                engine.start_backup(acct["id"], use_cached_plan=True)
+                while engine.is_busy():
+                    time.sleep(0.05)
+
+                snap_done = t.snapshot()
+                self.assertEqual(snap_done["state"], "completed")
+                self.assertEqual(snap_done["downloaded_items"], 3)
+                self.assertEqual(snap_done["failed_items"], 0)
+                self.assertEqual(snap_done["progress_percent"], 100.0)
+
+                # Gallery listing + thumbnail creation
+                gal = gallery.list_gallery_items(str(self.backup_dir))
+                self.assertGreaterEqual(gal["total"], 2)
+
+                # Integrity audit
+                audit = gallery.run_integrity_audit(str(self.backup_dir), compute_hashes=True)
+                self.assertEqual(audit["total_checked"], 3)
+                self.assertEqual(audit["verified_ok"], 3)
+                self.assertEqual(audit["missing_count"], 0)
+
+                # CSV & JSON manifest export
+                csv_name, _, csv_body = gallery.export_manifest(str(self.backup_dir), "csv")
+                self.assertTrue(csv_name.endswith(".csv"))
+                self.assertIn("IMG_0001.JPG", csv_body)
+
+                # Tamper detection test
+                saved_jpg = next(self.backup_dir.rglob("IMG_0001.JPG"))
+                saved_jpg.write_bytes(b"corrupted")
+                audit2 = gallery.run_integrity_audit(str(self.backup_dir), compute_hashes=True)
+                self.assertEqual(audit2["size_mismatch_count"], 1)
+
+                # Restore file for Space Saver dry-run + execute test
+                saved_jpg.write_bytes(png_bytes)
+                preview = gallery.preview_space_saver(older_than_days=30, account_id=acct["id"])
+                self.assertEqual(preview["candidate_count"], 2)
+
+                bad = gallery.execute_space_saver(preview["confirmation_token"], "wrong")
+                self.assertFalse(bad["ok"])
+
+                with patch("backend.gallery_and_cleaner.delete_photo", return_value=True) as mock_del:
+                    good = gallery.execute_space_saver(preview["confirmation_token"], str(preview["candidate_count"]))
+                    self.assertTrue(good["ok"])
+                    self.assertEqual(good["deleted"], 2)
+                    self.assertEqual(mock_del.call_count, 2)
+        finally:
+            t.stop_sampler()
+
+    def test_flask_api_routes_and_range_streaming(self) -> None:
+        vid_file = self.backup_dir / "2026" / "12" / "04" / "clip.mov"
+        vid_file.parent.mkdir(parents=True, exist_ok=True)
+        vid_file.write_bytes(b"0123456789" * 100)
+
+        app = create_app(SRC_DIR, auth_token="secret-tok")
+        client = app.test_client()
+
+        self.assertEqual(client.get("/api/health").status_code, 200)
+        self.assertEqual(client.get("/api/telemetry").status_code, 401)
+        self.assertEqual(client.get("/api/telemetry", headers={"X-Vault-Token": "secret-tok"}).status_code, 200)
+
+        r_range = client.get(
+            "/api/gallery/media?path=2026/12/04/clip.mov&token=secret-tok",
+            headers={"Range": "bytes=10-19"},
+        )
+        self.assertEqual(r_range.status_code, 206)
+        self.assertEqual(r_range.data, b"0123456789")
+        self.assertEqual(r_range.headers["Content-Range"], "bytes 10-19/1000")
+
+        r_bench = client.post(
+            "/api/storage/benchmark",
+            headers={"X-Vault-Token": "secret-tok"},
+            json={"target_dir": str(self.backup_dir), "size_mb": 8},
+        )
+        self.assertEqual(r_bench.status_code, 200)
+        self.assertGreater(r_bench.get_json()["write_mbytes_s"], 0)
+
+    def test_app_bundle_validity(self) -> None:
+        app_bundle = ROOT_DIR / "iCloud Vault.app"
+        plist_path = app_bundle / "Contents" / "Info.plist"
+        exe_path = app_bundle / "Contents" / "MacOS" / "applet"
+        icns_path = app_bundle / "Contents" / "Resources" / "AppIcon.icns"
+
+        self.assertTrue(app_bundle.is_dir())
+        self.assertTrue(os.access(exe_path, os.X_OK))
+        self.assertTrue(icns_path.is_file() and icns_path.stat().st_size > 1000)
+        plist_data = plistlib.loads(plist_path.read_bytes())
+        self.assertEqual(plist_data["CFBundleExecutable"], "applet")
+        self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.1.0")
+        self.assertTrue(plist_data["OSAAppletStayOpen"])
+        cs = subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cs.returncode, 0, cs.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

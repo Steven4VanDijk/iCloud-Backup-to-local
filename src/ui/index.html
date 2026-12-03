@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>iCloud Vault — Photos &amp; Videos Backup</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 36 36" fill="none">
+            <defs>
+              <linearGradient id="bgGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#1d6fe8"/>
+                <stop offset="1" stop-color="#0ea5e9"/>
+              </linearGradient>
+            </defs>
+            <rect width="36" height="36" rx="9" fill="url(#bgGrad)"/>
+            <path d="M12.5 22h11.2a4.3 4.3 0 0 0 .5-8.57A6 6 0 0 0 12.6 12.1 4.6 4.6 0 0 0 12.5 22Z" fill="#fff" opacity="0.95"/>
+            <circle cx="18" cy="24.5" r="5.5" fill="#10b981"/>
+            <path d="M18 21.8v4.6m0 0-2-2m2 2 2-2" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">iCloud Vault <span class="muted small">v1.1</span></div>
+          <div class="brand-sub">macOS Photo &amp; Video Backup</div>
+        </div>
+      </div>
+
+      <div class="sidebar-status-pill" id="sidebarStatusPill">
+        <span class="dot idle" id="sidebarDot"></span>
+        <span id="sidebarStateText">Idle</span>
+        <span class="mono-num ml-auto" id="sidebarPctText">0%</span>
+      </div>
+
+      <nav class="nav-list" id="navList">
+        <button class="nav-item active" data-tab="dashboard">
+          <span class="nav-ico">⚡</span><span>Live Backup</span>
+        </button>
+        <button class="nav-item" data-tab="storage">
+          <span class="nav-ico">💾</span><span>Drives &amp; Storage</span>
+        </button>
+        <button class="nav-item" data-tab="account">
+          <span class="nav-ico">☁️</span><span>iCloud Account &amp; 2FA</span>
+        </button>
+        <button class="nav-item" data-tab="filters">
+          <span class="nav-ico">🗂️</span><span>Filters &amp; Organization</span>
+        </button>
+        <button class="nav-item" data-tab="verify">
+          <span class="nav-ico">🛡️</span><span>Verify &amp; Reports</span>
+        </button>
+        <button class="nav-item" data-tab="gallery">
+          <span class="nav-ico">🖼️</span><span>Gallery &amp; Space Saver</span>
+        </button>
+        <button class="nav-item" data-tab="automation">
+          <span class="nav-ico">⏱️</span><span>Auto-Backup</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="acct-mini" id="sidebarAccountMini">No Apple ID signed in</div>
+        <div class="theme-row">
+          <span class="muted small">Theme</span>
+          <select id="themeSelect" class="select-compact">
+            <option value="auto">Auto</option>
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+          </select>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-area">
+      <div id="toastBanner" class="toast hidden"></div>
+
+      <!-- TAB 1: LIVE BACKUP DASHBOARD -->
+      <section class="tab-panel active" id="tab-dashboard">
+        <header class="page-head">
+          <div>
+            <h1>Live Backup Telemetry</h1>
+            <p class="muted" id="phaseDetailText">Choose a storage drive and run Pre-Flight Scan or Start Backup.</p>
+          </div>
+          <div class="header-actions">
+            <span class="badge" id="sleepGuardBadge" title="Mac Sleep Guard (caffeinate)">☕ Sleep Guard On</span>
+            <span class="badge" id="authHeaderBadge">Not Signed In</span>
+          </div>
+        </header>
+
+        <!-- Destination & Controls Bar -->
+        <div class="card control-bar">
+          <div class="dest-summary">
+            <div class="dest-label">
+              <span class="drive-pill" id="dashDriveKind">Storage</span>
+              <strong id="dashDriveName">Loading...</strong>
+              <span class="muted small" id="dashDriveFree">— free</span>
+            </div>
+            <div class="dest-path mono-text" id="dashTargetPath">—</div>
+          </div>
+          <div class="btn-group">
+            <button class="btn secondary" id="btnPickFolderDash">Choose Storage…</button>
+            <button class="btn secondary" id="btnDryRun">Pre-Flight Scan</button>
+            <button class="btn primary" id="btnStartBackup">Start Backup</button>
+            <button class="btn warning hidden" id="btnPauseBackup">Pause</button>
+            <button class="btn primary hidden" id="btnResumeBackup">Resume</button>
+            <button class="btn danger hidden" id="btnCancelBackup">Stop</button>
+          </div>
+        </div>
+
+        <!-- Hero Progress + 4 Telemetry Cards -->
+        <div class="hero-grid">
+          <div class="card progress-hero-card">
+            <div class="ring-wrap">
+              <svg class="progress-ring" viewBox="0 0 120 120">
+                <circle class="ring-bg" cx="60" cy="60" r="50" />
+                <circle class="ring-fg" id="heroRingFg" cx="60" cy="60" r="50" stroke-dasharray="314.159" stroke-dashoffset="314.159" />
+              </svg>
+              <div class="ring-center">
+                <div class="ring-pct mono-num" id="heroPct">0%</div>
+                <div class="ring-sub">COMPLETE</div>
+              </div>
+            </div>
+            <div class="progress-meta">
+              <div class="meta-row">
+                <span class="muted">Items</span>
+                <strong class="mono-num" id="heroItems">0 / 0</strong>
+              </div>
+              <div class="meta-row">
+                <span class="muted">Data Transferred</span>
+                <strong class="mono-num" id="heroBytes">0 B / 0 B</strong>
+              </div>
+              <div class="meta-row">
+                <span class="muted">Saved / Skipped / Failed</span>
+                <strong class="mono-num" id="heroBreakdown">0 / 0 / 0</strong>
+              </div>
+              <div class="linear-track">
+                <div class="linear-fill" id="heroLinearBar" style="width: 0%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <!-- Network Speed -->
+            <div class="card kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-title">Network Speed</span>
+                <span class="kpi-dot blue"></span>
+              </div>
+              <div class="kpi-val mono-num" id="kpiNetSpeed">0.00 MB/s</div>
+              <div class="kpi-sub mono-num" id="kpiNetSub">0.0 Mbps • Peak 0.00 MB/s</div>
+              <div class="kpi-foot muted small mono-num" id="kpiSysNet">System RX: 0.00 MB/s</div>
+            </div>
+
+            <!-- Storage Drive Speed -->
+            <div class="card kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-title">Drive Write Speed</span>
+                <button class="link-btn small" id="btnQuickBench">Benchmark</button>
+              </div>
+              <div class="kpi-val mono-num" id="kpiDiskSpeed">0.00 MB/s</div>
+              <div class="kpi-sub mono-num" id="kpiDiskSub">Avg 0.00 • Peak 0.00 MB/s</div>
+              <div class="kpi-foot muted small mono-num" id="kpiBenchNote">Drive bench: not run</div>
+            </div>
+
+            <!-- Storage Drive Usage % -->
+            <div class="card kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-title">Drive Usage %</span>
+                <span class="kpi-badge mono-num" id="kpiDrivePctBadge">0%</span>
+              </div>
+              <div class="kpi-val mono-num" id="kpiDriveFreeVal">— Free</div>
+              <div class="mini-bar-track">
+                <div class="mini-bar-fill" id="kpiDriveBar" style="width: 0%"></div>
+              </div>
+              <div class="kpi-foot muted small mono-num" id="kpiDriveSub">— used of —</div>
+            </div>
+
+            <!-- Elapsed & Estimated Time -->
+            <div class="card kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-title">Backup Time</span>
+                <span class="kpi-dot green"></span>
+              </div>
+              <div class="time-split">
+                <div>
+                  <div class="muted small">Already Used</div>
+                  <div class="time-val mono-num" id="kpiElapsed">00:00:00</div>
+                </div>
+                <div>
+                  <div class="muted small">Estimated Left</div>
+                  <div class="time-val mono-num accent" id="kpiEta">--:--:--</div>
+                </div>
+              </div>
+              <div class="kpi-foot muted small" id="kpiLimitNote">Bandwidth: Unlimited</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Speed Telemetry Chart + Current File -->
+        <div class="two-col-wide">
+          <div class="card chart-card">
+            <div class="card-head">
+              <h3>Live Network &amp; Drive Throughput (MB/s)</h3>
+              <div class="legend">
+                <span><i class="leg-box blue"></i>Network Download</span>
+                <span><i class="leg-box green"></i>Drive Write</span>
+              </div>
+            </div>
+            <svg id="speedChartSvg" viewBox="0 0 640 190" preserveAspectRatio="none"></svg>
+          </div>
+
+          <div class="card current-file-card">
+            <div class="card-head">
+              <h3>Current File Transfer</h3>
+              <span class="badge" id="curFileBadge">IDLE</span>
+            </div>
+            <div class="cur-file-name mono-text" id="curFileName">Waiting for transfer…</div>
+            <div class="linear-track mt-sm">
+              <div class="linear-fill green" id="curFileBar" style="width: 0%"></div>
+            </div>
+            <div class="meta-row mt-sm">
+              <span class="muted small mono-num" id="curFileBytes">0 B / 0 B</span>
+              <strong class="small mono-num" id="curFilePct">0%</strong>
+            </div>
+
+            <div id="errorAlertBox" class="alert-box error hidden mt-md"></div>
+          </div>
+        </div>
+
+        <!-- Pre-Flight Summary Card -->
+        <div class="card hidden" id="preflightCard">
+          <div class="card-head">
+            <h3>Pre-Flight Dry Run &amp; Space Check</h3>
+            <div class="btn-group">
+              <span class="badge" id="preflightSpaceBadge">Checking…</span>
+              <button class="btn primary small-btn" id="btnStartFromPreflight">Start This Backup</button>
+            </div>
+          </div>
+          <div class="preflight-stats" id="preflightStatsGrid"></div>
+          <div class="table-wrap mt-md">
+            <table class="data-table">
+              <thead>
+                <tr><th>Queued File</th><th>Type</th><th>Destination Path</th><th>Size</th></tr>
+              </thead>
+              <tbody id="preflightPreviewBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Live Activity Log -->
+        <div class="card">
+          <div class="card-head">
+            <h3>Live Activity Log</h3>
+            <span class="muted small" id="logCountLabel">0 entries</span>
+          </div>
+          <div class="log-box" id="liveLogBox"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: DRIVES & STORAGE -->
+      <section class="tab-panel" id="tab-storage">
+        <header class="page-head">
+          <div>
+            <h1>Internal &amp; External Storage</h1>
+            <p class="muted">Select where iCloud Vault saves your photos and videos. External drives include disconnect auto-pause protection.</p>
+          </div>
+          <div class="btn-group">
+            <button class="btn secondary" id="btnRefreshDrives">↻ Refresh Drives</button>
+            <button class="btn primary" id="btnPickFolderStorage">Choose Folder via Finder…</button>
+          </div>
+        </header>
+
+        <div class="drives-grid" id="drivesGrid"></div>
+
+        <div class="card mt-lg">
+          <div class="card-head">
+            <h3>Custom Destination Path &amp; Drive Benchmark</h3>
+          </div>
+          <div class="form-row">
+            <input type="text" id="inputTargetDir" class="input grow mono-text" placeholder="/Volumes/MySSD/iCloud Vault" />
+            <button class="btn primary" id="btnSaveTargetDir">Save Destination</button>
+            <button class="btn secondary" id="btnRunBenchStorage">Run 32 MB Speed Test</button>
+          </div>
+          <div id="storageInspectBox" class="mt-md muted small"></div>
+          <div id="benchResultBox" class="mt-sm"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: ICLOUD ACCOUNT & 2FA -->
+      <section class="tab-panel" id="tab-account">
+        <header class="page-head">
+          <div>
+            <h1>iCloud Accounts &amp; Two-Factor Auth</h1>
+            <p class="muted">Connect one or more Apple IDs. Passwords stay in macOS Keychain; cookies renew seamlessly.</p>
+          </div>
+        </header>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head"><h3>Sign In / Add Apple ID</h3></div>
+            <div class="form-stack">
+              <label>Profile Label
+                <input type="text" id="acctLabel" class="input" placeholder="e.g. Personal, Family" />
+              </label>
+              <label>Apple ID (Email)
+                <input type="email" id="acctAppleId" class="input" placeholder="name@icloud.com" />
+              </label>
+              <label>Password <span class="muted small">(blank = use saved macOS Keychain / session)</span>
+                <input type="password" id="acctPassword" class="input" placeholder="••••••••••••" />
+              </label>
+              <div class="form-row">
+                <label class="grow">iCloud Domain
+                  <select id="acctDomain" class="input">
+                    <option value="com">icloud.com (Global)</option>
+                    <option value="cn">icloud.com.cn (Mainland China)</option>
+                  </select>
+                </label>
+                <label class="grow">Default Library
+                  <input type="text" id="acctLibrary" class="input" value="PrimarySync" />
+                </label>
+              </div>
+              <label class="check-row">
+                <input type="checkbox" id="acctSaveKeychain" checked />
+                <span>Save password securely in macOS Keychain</span>
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="acctAdp" />
+                <span>Request Advanced Data Protection web consent (--adp-web-access)</span>
+              </label>
+              <button class="btn primary" id="btnSignIn">Sign In / Connect iCloud</button>
+              <div id="authFeedback" class="small muted"></div>
+            </div>
+          </div>
+
+          <div class="stack-col">
+            <!-- 2FA Panel -->
+            <div class="card hidden" id="mfaCard">
+              <div class="card-head">
+                <h3>Two-Factor Verification Required</h3>
+                <span class="badge warning">2FA</span>
+              </div>
+              <p class="small muted">Enter the 6-digit verification code sent to your trusted Apple device, or request an SMS below.</p>
+              <div class="form-row mt-sm">
+                <input type="text" id="mfaCodeInput" class="input mono-num" maxlength="6" placeholder="123456" />
+                <button class="btn primary" id="btnVerifyMfa">Verify Code</button>
+              </div>
+              <div id="mfaDevicesBox" class="mt-sm"></div>
+              <div id="mfaErrorBox" class="small error-text mt-sm"></div>
+            </div>
+
+            <!-- Saved Accounts -->
+            <div class="card">
+              <div class="card-head"><h3>Saved Apple IDs</h3></div>
+              <div id="accountsListBox" class="stack-list"></div>
+            </div>
+
+            <!-- Bandwidth Limiter & Album Scope -->
+            <div class="card">
+              <div class="card-head">
+                <h3>Library Scope &amp; Bandwidth Limit</h3>
+                <button class="btn secondary small-btn" id="btnLoadLibraries">Load Albums</button>
+              </div>
+              <div class="form-stack">
+                <label>iCloud Photo Library
+                  <select id="selLibrary" class="input">
+                    <option value="PrimarySync">PrimarySync (Personal Library)</option>
+                  </select>
+                </label>
+                <label>Album Scope
+                  <select id="selAlbum" class="input">
+                    <option value="">Whole Library (All Photos &amp; Videos)</option>
+                  </select>
+                </label>
+                <label>Download Bandwidth Cap: <strong id="bwLabel" class="mono-num">Unlimited</strong>
+                  <input type="range" id="bwSlider" min="0" max="500" step="5" value="0" />
+                </label>
+                <button class="btn secondary" id="btnSaveScope">Save Scope &amp; Limit</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: FILTERS & ORGANIZATION -->
+      <section class="tab-panel" id="tab-filters">
+        <header class="page-head">
+          <div>
+            <h1>Media Filters &amp; Folder Organization</h1>
+            <p class="muted">Control what gets backed up, folder naming structure, EXIF/XMP metadata, and macOS Sleep Guard.</p>
+          </div>
+          <button class="btn primary" id="btnSaveFilters">Save Rules</button>
+        </header>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head"><h3>Folder Structure &amp; Naming</h3></div>
+            <div class="form-stack">
+              <label>Folder Layout Preset
+                <select id="fltFolderPreset" class="input">
+                  <option value="ymd">Year / Month / Day ({:%Y/%m/%d})</option>
+                  <option value="ym">Year / Month ({:%Y/%m})</option>
+                  <option value="y">Year Only ({:%Y})</option>
+                  <option value="album">Album / Year / Month ({album}/{:%Y/%m})</option>
+                  <option value="none">Flat Folder (none)</option>
+                  <option value="custom">Custom Python Format</option>
+                </select>
+              </label>
+              <label>Format String
+                <input type="text" id="fltFolderStructure" class="input mono-text" value="{:%Y/%m/%d}" />
+              </label>
+              <div class="preview-path mono-text small" id="folderPreviewPath">Preview: …/2026/12/04/IMG_1024.HEIC</div>
+
+              <div class="form-row mt-sm">
+                <label class="grow">Photo Quality / Size
+                  <select id="fltSize" class="input">
+                    <option value="original">Original (Full Resolution)</option>
+                    <option value="adjusted">Adjusted (Edited Version)</option>
+                    <option value="alternative">Alternative</option>
+                    <option value="medium">Medium</option>
+                    <option value="thumb">Thumbnail</option>
+                  </select>
+                </label>
+                <label class="grow">RAW + JPEG Policy
+                  <select id="fltRawPolicy" class="input">
+                    <option value="as-is">As-Is (Default)</option>
+                    <option value="original">Prefer RAW as Original</option>
+                    <option value="alternative">Prefer JPEG as Original</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="form-row">
+                <label class="grow">Live Photo Video Size
+                  <select id="fltLpSize" class="input">
+                    <option value="original">Original (.MOV)</option>
+                    <option value="medium">Medium</option>
+                    <option value="thumb">Thumb</option>
+                  </select>
+                </label>
+                <label class="grow">Live Photo Naming
+                  <select id="fltLpPolicy" class="input">
+                    <option value="suffix">Add _HEVC suffix (IMG_1234_HEVC.MOV)</option>
+                    <option value="original">Match stem (IMG_1234.MOV)</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Media Selection, Sync &amp; Safety</h3></div>
+            <div class="form-stack">
+              <div class="checks-grid">
+                <label class="check-row"><input type="checkbox" id="fltPhotos" checked /><span>Photos</span></label>
+                <label class="check-row"><input type="checkbox" id="fltVideos" checked /><span>Videos</span></label>
+                <label class="check-row"><input type="checkbox" id="fltLive" checked /><span>Live Photo Videos</span></label>
+                <label class="check-row"><input type="checkbox" id="fltScreenshots" checked /><span>Screenshots</span></label>
+                <label class="check-row"><input type="checkbox" id="fltExif" checked /><span>Preserve EXIF DateTime</span></label>
+                <label class="check-row"><input type="checkbox" id="fltXmp" /><span>Export .xmp Sidecars</span></label>
+                <label class="check-row"><input type="checkbox" id="fltUnicode" checked /><span>Keep Unicode Filenames</span></label>
+                <label class="check-row"><input type="checkbox" id="fltSleep" checked /><span>Mac Sleep Guard (caffeinate)</span></label>
+              </div>
+
+              <div class="form-row mt-sm">
+                <label class="grow">Recent N Items (0 = All)
+                  <input type="number" min="0" id="fltRecent" class="input mono-num" value="0" />
+                </label>
+                <label class="grow">Stop After N Existing (0 = Full)
+                  <input type="number" min="0" id="fltUntilFound" class="input mono-num" value="0" />
+                </label>
+              </div>
+
+              <div class="form-row">
+                <label class="grow">Created After (YYYY-MM-DD or 30d)
+                  <input type="text" id="fltCreatedAfter" class="input" placeholder="optional" />
+                </label>
+                <label class="grow">Created Before (YYYY-MM-DD or 7d)
+                  <input type="text" id="fltCreatedBefore" class="input" placeholder="optional" />
+                </label>
+              </div>
+
+              <label>Exclude Filename Patterns (comma-separated)
+                <input type="text" id="fltExclude" class="input mono-text" placeholder="*.PNG, IMG_E*" />
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: VERIFICATION & REPORTS -->
+      <section class="tab-panel" id="tab-verify">
+        <header class="page-head">
+          <div>
+            <h1>Integrity Verification &amp; Reports</h1>
+            <p class="muted">Verify backed-up files on disk with size &amp; SHA-256 checksums, retry failures, and export reports.</p>
+          </div>
+          <div class="btn-group">
+            <button class="btn secondary" id="btnExportCsv">Export CSV Report</button>
+            <button class="btn secondary" id="btnExportJson">Export JSON Manifest</button>
+            <button class="btn primary" id="btnRunAudit">Run Integrity Audit</button>
+          </div>
+        </header>
+
+        <div class="audit-kpis" id="auditKpis">
+          <div class="card kpi-card"><div class="kpi-title">Checked</div><div class="kpi-val mono-num" id="audTotal">—</div></div>
+          <div class="card kpi-card"><div class="kpi-title">Verified OK</div><div class="kpi-val mono-num accent" id="audOk">—</div></div>
+          <div class="card kpi-card"><div class="kpi-title">Missing / Mismatch</div><div class="kpi-val mono-num warn" id="audIssues">—</div></div>
+          <div class="card kpi-card"><div class="kpi-title">Pending Retry</div><div class="kpi-val mono-num danger-text" id="audFailed">—</div></div>
+        </div>
+
+        <div class="two-col mt-lg">
+          <div class="card">
+            <div class="card-head">
+              <h3>Failed Items &amp; Audit Issues</h3>
+              <button class="btn secondary small-btn" id="btnRetryFailed">Retry Failed</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Filename</th><th>Issue</th></tr></thead>
+                <tbody id="auditIssuesBody"><tr><td colspan="2" class="muted">Run an audit to inspect files.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Backup Run History</h3></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Started</th><th>Status</th><th>Saved</th><th>Avg Speed</th><th>Duration</th></tr></thead>
+                <tbody id="runsHistoryBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: GALLERY & SPACE SAVER -->
+      <section class="tab-panel" id="tab-gallery">
+        <header class="page-head">
+          <div>
+            <h1>Backed-Up Gallery &amp; Safe iCloud Space Saver</h1>
+            <p class="muted">Browse verified local photos/videos directly from your drive, or safely prune old backed-up items from iCloud.</p>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="btn-group">
+              <button class="btn pill active" data-gfilter="all">All</button>
+              <button class="btn pill" data-gfilter="photo">Photos</button>
+              <button class="btn pill" data-gfilter="video">Videos</button>
+              <button class="btn pill" data-gfilter="live">Live Videos</button>
+            </div>
+            <div class="form-row">
+              <input type="text" id="gallerySearch" class="input" placeholder="Search filename or date (2026/12)…" />
+              <button class="btn secondary" id="btnRefreshGallery">Refresh</button>
+            </div>
+          </div>
+          <div class="gallery-grid" id="galleryGrid"></div>
+          <div class="muted small mt-sm" id="galleryCountNote"></div>
+        </div>
+
+        <div class="card mt-lg">
+          <div class="card-head">
+            <div>
+              <h3>Safe iCloud Space Saver (Dry-Run Guarded)</h3>
+              <p class="small muted">Only matches items already verified present on your backup drive. Deleted items move to iCloud <em>Recently Deleted</em> (30-day recovery).</p>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>Only items older than (days):
+              <input type="number" min="0" id="spaceDays" class="input mono-num" value="90" style="width:110px" />
+            </label>
+            <button class="btn secondary" id="btnSpacePreview">Run Dry-Run Preview</button>
+          </div>
+
+          <div id="spacePreviewBox" class="hidden mt-md">
+            <div class="alert-box warn" id="spaceSummaryBanner"></div>
+            <div class="table-wrap mt-sm" style="max-height:220px">
+              <table class="data-table">
+                <thead><tr><th>iCloud File</th><th>Verified Local Backup</th><th>Size</th></tr></thead>
+                <tbody id="spacePreviewBody"></tbody>
+              </table>
+            </div>
+            <div class="form-row mt-md">
+              <input type="text" id="spaceTypedConfirm" class="input" placeholder="Type exact count to confirm…" style="max-width:240px" />
+              <button class="btn danger" id="btnSpaceExecute">Move Matched Items to iCloud Recently Deleted</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 7: AUTOMATION -->
+      <section class="tab-panel" id="tab-automation">
+        <header class="page-head">
+          <div>
+            <h1>Auto-Backup &amp; Drive Plug-in Triggers</h1>
+            <p class="muted">Install a macOS LaunchAgent to automatically back up on a schedule or when your external drive connects.</p>
+          </div>
+          <button class="btn primary" id="btnSaveAutomation">Save Automation</button>
+        </header>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head"><h3>macOS LaunchAgent Configuration</h3></div>
+            <div class="form-stack">
+              <label class="check-row">
+                <input type="checkbox" id="autoEnabled" />
+                <span>Enable Background Auto-Backup (macOS LaunchAgent)</span>
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="autoOnMount" />
+                <span>Auto-trigger when designated external storage drive connects</span>
+              </label>
+              <label>Bind External Drive (optional)
+                <select id="autoDriveSelect" class="input">
+                  <option value="">Any mounted destination drive</option>
+                </select>
+              </label>
+              <div class="form-row">
+                <label class="grow">Schedule
+                  <select id="autoSchedule" class="input">
+                    <option value="daily">Daily</option>
+                    <option value="hourly">Hourly</option>
+                    <option value="weekly">Weekly (Sunday)</option>
+                    <option value="mount_only">Plug-in Only</option>
+                  </select>
+                </label>
+                <label>Hour (0–23)
+                  <input type="number" min="0" max="23" id="autoHour" class="input mono-num" value="2" style="width:90px" />
+                </label>
+                <label>Minute (0–59)
+                  <input type="number" min="0" max="59" id="autoMinute" class="input mono-num" value="0" style="width:90px" />
+                </label>
+              </div>
+              <div id="autoStatusNote" class="small muted mt-sm"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Background Automation Log</h3></div>
+            <div class="log-box" id="autoLogBox"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Lightbox Modal -->
+  <div class="modal-backdrop hidden" id="mediaModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong id="modalTitle" class="mono-text">Preview</strong>
+        <div class="btn-group">
+          <button class="btn secondary small-btn" id="btnRevealFinder">Reveal in Finder</button>
+          <button class="btn secondary small-btn" id="btnCloseModal">Close</button>
+        </div>
+      </div>
+      <div class="modal-media" id="modalMediaBody"></div>
+      <div class="modal-foot small muted mono-text" id="modalMeta"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

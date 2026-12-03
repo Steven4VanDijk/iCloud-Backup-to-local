@@ -1,0 +1,360 @@
+// Native macOS Stay-Open Cocoa Applet + WKWebView shell for iCloud Vault
+ObjC.import("Cocoa");
+ObjC.import("WebKit");
+ObjC.import("Foundation");
+
+// Ensure WKWebView class is loaded before registering ObjC subclasses
+$.WKWebView;
+
+var mainWebView = null;
+var mainWindow = null;
+var backendTask = null;
+var portFilePath = "";
+var isRegistered = false;
+
+function envVar(name, fallback) {
+  var env = $.NSProcessInfo.processInfo.environment;
+  var val = env.objectForKey(name);
+  return val ? ObjC.unwrap(val) : fallback;
+}
+
+function stopBackend() {
+  if (backendTask) {
+    try {
+      if (backendTask.isRunning) {
+        backendTask.terminate;
+      }
+    } catch (e) {}
+    backendTask = null;
+  }
+  if (portFilePath) {
+    try {
+      $.NSFileManager.defaultManager.removeItemAtPathError(portFilePath, null);
+    } catch (e) {}
+    portFilePath = "";
+  }
+}
+
+function showErrorAlert(title, message) {
+  var alert = $.NSAlert.alloc.init;
+  alert.messageText = title;
+  alert.informativeText = message;
+  alert.alertStyle = $.NSAlertStyleCritical;
+  alert.runModal;
+}
+
+function startBackendServer() {
+  var presetUrl = envVar("ICLOUD_VAULT_URL", "");
+  if (presetUrl) {
+    return presetUrl;
+  }
+
+  var fm = $.NSFileManager.defaultManager;
+  var resDir = ObjC.unwrap($.NSBundle.mainBundle.resourcePath);
+  var srcDir = resDir + "/src";
+
+  var pyBin = "/opt/homebrew/opt/icloudpd/libexec/bin/python";
+  if (!fm.isExecutableFileAtPath(pyBin)) {
+    pyBin = "/opt/homebrew/bin/python3";
+  }
+  if (!fm.isExecutableFileAtPath(pyBin)) {
+    showErrorAlert(
+      "Python Runtime Not Found",
+      "Expected icloudpd Python runtime at /opt/homebrew/opt/icloudpd/libexec/bin/python."
+    );
+    return null;
+  }
+
+  var homeDir = ObjC.unwrap($.NSHomeDirectory());
+  var tmpDir = ObjC.unwrap($.NSTemporaryDirectory());
+  var logDir = homeDir + "/Library/Logs/iCloudVault";
+  var logOk = fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(logDir, true, null, null);
+  var logPath = logOk ? (logDir + "/app_backend.log") : (tmpDir + "icloudvault_backend.log");
+  if (!fm.fileExistsAtPath(logPath)) {
+    fm.createFileAtPathContentsAttributes(logPath, $.NSData.data, null);
+  }
+  var logHandle = $.NSFileHandle.fileHandleForWritingAtPath(logPath);
+  if (logHandle) {
+    logHandle.truncateFileAtOffset(0);
+  }
+
+  var myPid = $.NSProcessInfo.processInfo.processIdentifier;
+  portFilePath = tmpDir + "icloudvault_" + myPid + ".port";
+  try {
+    fm.removeItemAtPathError(portFilePath, null);
+  } catch (e) {}
+
+  var token = ObjC.unwrap($.NSUUID.UUID.UUIDString);
+
+  var envDict = $.NSMutableDictionary.dictionaryWithDictionary(
+    $.NSProcessInfo.processInfo.environment
+  );
+  envDict.setObjectForKey(srcDir, "PYTHONPATH");
+  envDict.setObjectForKey("1", "PYTHONUNBUFFERED");
+
+  var task = $.NSTask.alloc.init;
+  task.executableURL = $.NSURL.fileURLWithPath(pyBin);
+  task.arguments = $([
+    "-u",
+    "-m",
+    "backend.server",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "0",
+    "--port-file",
+    portFilePath,
+    "--token",
+    token,
+    "--parent-pid",
+    String(myPid),
+  ]);
+  task.environment = envDict;
+  if (logHandle) {
+    task.standardOutput = logHandle;
+    task.standardError = logHandle;
+  }
+
+  var errPtr = Ref();
+  var started = task.launchAndReturnError(errPtr);
+  if (!started) {
+    showErrorAlert("Failed to Start Backend", "Could not launch Python server process.");
+    return null;
+  }
+  backendTask = task;
+
+  var boundPort = "";
+  for (var i = 0; i < 100; i++) {
+    if (!task.isRunning) {
+      break;
+    }
+    if (fm.fileExistsAtPath(portFilePath)) {
+      var raw = $.NSString.stringWithContentsOfFileEncodingError(
+        portFilePath,
+        $.NSUTF8StringEncoding,
+        null
+      );
+      if (raw) {
+        var trimmed = ObjC.unwrap(raw).trim();
+        if (/^\d+$/.test(trimmed)) {
+          boundPort = trimmed;
+          break;
+        }
+      }
+    }
+    $.NSThread.sleepForTimeInterval(0.1);
+  }
+
+  if (!boundPort) {
+    stopBackend();
+    showErrorAlert(
+      "Backend Startup Timed Out",
+      "The local iCloud Vault server failed to start. Check " + logPath + " for details."
+    );
+    return null;
+  }
+
+  return "http://127.0.0.1:" + boundPort + "/?token=" + encodeURIComponent(token);
+}
+
+function evalInWebView(jsCode) {
+  if (!mainWebView) return;
+  mainWebView.evaluateJavaScriptCompletionHandler(jsCode, null);
+}
+
+function handleNativeMessage(msg) {
+  var action = msg && msg.action ? String(msg.action) : "";
+  if (action === "pickFolder") {
+    var panel = $.NSOpenPanel.openPanel;
+    panel.title = "Choose Backup Folder or Drive";
+    panel.prompt = "Select Destination";
+    panel.canChooseFiles = false;
+    panel.canChooseDirectories = true;
+    panel.canCreateDirectories = true;
+    panel.allowsMultipleSelection = false;
+    var startPath = msg.currentPath || "/Volumes";
+    if ($.NSFileManager.defaultManager.fileExistsAtPath(startPath)) {
+      panel.directoryURL = $.NSURL.fileURLWithPath(startPath);
+    }
+    var res = panel.runModal;
+    if (res === $.NSModalResponseOK && panel.URL) {
+      var chosen = ObjC.unwrap(panel.URL.path);
+      evalInWebView("window.__onNativeFolderPicked(" + JSON.stringify(chosen) + ");");
+    }
+  } else if (action === "saveFile") {
+    var savePanel = $.NSSavePanel.savePanel;
+    savePanel.title = "Export Backup Report";
+    savePanel.nameFieldStringValue = msg.filename || "icloud_vault_report.csv";
+    var saveRes = savePanel.runModal;
+    if (saveRes === $.NSModalResponseOK && savePanel.URL) {
+      var str = $(String(msg.content || ""));
+      var ok = str.writeToURLAtomicallyEncodingError(
+        savePanel.URL,
+        true,
+        $.NSUTF8StringEncoding,
+        null
+      );
+      var savedPath = ObjC.unwrap(savePanel.URL.path);
+      evalInWebView(
+        "window.__onNativeFileSaved(" + JSON.stringify({ ok: Boolean(ok), path: savedPath }) + ");"
+      );
+    }
+  } else if (action === "revealInFinder") {
+    var targetPath = msg.path ? String(msg.path) : "";
+    if (targetPath && $.NSFileManager.defaultManager.fileExistsAtPath(targetPath)) {
+      var url = $.NSURL.fileURLWithPath(targetPath);
+      $.NSWorkspace.sharedWorkspace.activateFileViewerSelectingURLs($([url]));
+    }
+  } else if (action === "openFolder") {
+    var folderPath = msg.path ? String(msg.path) : "";
+    if (folderPath && $.NSFileManager.defaultManager.fileExistsAtPath(folderPath)) {
+      $.NSWorkspace.sharedWorkspace.openURL($.NSURL.fileURLWithPath(folderPath));
+    }
+  }
+}
+
+function ensureRegisteredSubclass() {
+  if (isRegistered) return;
+  ObjC.registerSubclass({
+    name: "VaultNativeHandler",
+    superclass: "NSObject",
+    methods: {
+      "userContentController:didReceiveScriptMessage:": {
+        types: ["void", ["id", "id"]],
+        implementation: function (_controller, message) {
+          try {
+            var body = ObjC.deepUnwrap(message.body);
+            handleNativeMessage(body);
+          } catch (err) {}
+        },
+      },
+      "windowWillClose:": {
+        types: ["void", ["id"]],
+        implementation: function () {
+          stopBackend();
+          $.NSApp.terminate(null);
+        },
+      },
+      "reloadPage:": {
+        types: ["void", ["id"]],
+        implementation: function () {
+          if (mainWebView) {
+            mainWebView.reload;
+          }
+        },
+      },
+    },
+  });
+  isRegistered = true;
+}
+
+function ensureMenus(handler) {
+  var mainMenu = $.NSApp.mainMenu;
+  if (!mainMenu) {
+    mainMenu = $.NSMenu.alloc.init;
+    $.NSApp.mainMenu = mainMenu;
+  }
+
+  if (!mainMenu.itemWithTitle("Edit")) {
+    var editMenuItem = $.NSMenuItem.alloc.init;
+    var editMenu = $.NSMenu.alloc.initWithTitle("Edit");
+    editMenu.addItemWithTitleActionKeyEquivalent("Undo", "undo:", "z");
+    editMenu.addItemWithTitleActionKeyEquivalent("Redo", "redo:", "Z");
+    editMenu.addItem($.NSMenuItem.separatorItem);
+    editMenu.addItemWithTitleActionKeyEquivalent("Cut", "cut:", "x");
+    editMenu.addItemWithTitleActionKeyEquivalent("Copy", "copy:", "c");
+    editMenu.addItemWithTitleActionKeyEquivalent("Paste", "paste:", "v");
+    editMenu.addItemWithTitleActionKeyEquivalent("Select All", "selectAll:", "a");
+    editMenuItem.submenu = editMenu;
+    mainMenu.addItem(editMenuItem);
+  }
+
+  if (!mainMenu.itemWithTitle("View")) {
+    var viewMenuItem = $.NSMenuItem.alloc.init;
+    var viewMenu = $.NSMenu.alloc.initWithTitle("View");
+    var reloadItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
+      "Reload Dashboard",
+      "reloadPage:",
+      "r"
+    );
+    reloadItem.target = handler;
+    viewMenu.addItem(reloadItem);
+    viewMenu.addItemWithTitleActionKeyEquivalent("Enter Full Screen", "toggleFullScreen:", "f");
+    viewMenuItem.submenu = viewMenu;
+    mainMenu.addItem(viewMenuItem);
+  }
+}
+
+function openMainWindow() {
+  if (mainWindow) {
+    mainWindow.makeKeyAndOrderFront(null);
+    $.NSApp.activateIgnoringOtherApps(true);
+    return;
+  }
+
+  var serverUrl = startBackendServer();
+  if (!serverUrl) {
+    $.NSApp.terminate(null);
+    return;
+  }
+
+  ensureRegisteredSubclass();
+  var handler = $.VaultNativeHandler.alloc.init;
+  ensureMenus(handler);
+
+  var screenFrame = $.NSScreen.mainScreen
+    ? $.NSScreen.mainScreen.visibleFrame
+    : $.NSMakeRect(0, 0, 1440, 900);
+  var width = Math.min(1340, Math.max(1080, screenFrame.size.width * 0.86));
+  var height = Math.min(860, Math.max(700, screenFrame.size.height * 0.88));
+  var originX = screenFrame.origin.x + (screenFrame.size.width - width) / 2;
+  var originY = screenFrame.origin.y + (screenFrame.size.height - height) / 2;
+
+  var styleMask =
+    $.NSWindowStyleMaskTitled |
+    $.NSWindowStyleMaskClosable |
+    $.NSWindowStyleMaskMiniaturizable |
+    $.NSWindowStyleMaskResizable;
+
+  mainWindow = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(originX, originY, width, height),
+    styleMask,
+    $.NSBackingStoreBuffered,
+    false
+  );
+  mainWindow.title = "iCloud Vault — Photos & Videos Backup";
+  mainWindow.minSize = $.NSMakeSize(980, 640);
+  mainWindow.delegate = handler;
+  mainWindow.collectionBehavior = $.NSWindowCollectionBehaviorFullScreenPrimary;
+
+  var cfg = $.WKWebViewConfiguration.alloc.init;
+  cfg.userContentController.addScriptMessageHandlerName(handler, "native");
+  try {
+    cfg.preferences.setValueForKey($(true), "developerExtrasEnabled");
+  } catch (e) {}
+
+  var contentBounds = mainWindow.contentView.bounds;
+  mainWebView = $.WKWebView.alloc.initWithFrameConfiguration(contentBounds, cfg);
+  mainWebView.autoresizingMask = $.NSViewWidthSizable | $.NSViewHeightSizable;
+  mainWindow.contentView.addSubview(mainWebView);
+
+  var nsUrl = $.NSURL.URLWithString(serverUrl);
+  mainWebView.loadRequest($.NSURLRequest.requestWithURL(nsUrl));
+
+  mainWindow.makeKeyAndOrderFront(null);
+  $.NSApp.activateIgnoringOtherApps(true);
+}
+
+// Entrypoints invoked by osacompile stay-open applet
+function run() {
+  openMainWindow();
+}
+
+function reopen() {
+  openMainWindow();
+}
+
+function quit() {
+  stopBackend();
+  return true;
+}
