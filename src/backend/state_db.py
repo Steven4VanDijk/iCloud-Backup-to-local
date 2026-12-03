@@ -1,4 +1,4 @@
-"""SQLite persistence for accounts, backup runs, synced items, and app settings."""
+"""SQLite persistence with AES-256-GCM encrypted account credentials metadata & strict permissions."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
+
+from .crypto_vault import CryptoVault, enforce_private_permissions
 
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -49,13 +51,14 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
 
 
 def get_app_support_dir() -> Path:
-    """Return Application Support directory for iCloud Vault, respecting test overrides."""
+    """Return Application Support directory for iCloud Vault with 0700 owner-only permissions."""
     override = os.environ.get("ICLOUD_VAULT_DATA_DIR")
     if override:
         path = Path(override)
     else:
         path = Path.home() / "Library" / "Application Support" / "iCloudVault"
     path.mkdir(parents=True, exist_ok=True)
+    enforce_private_permissions(path, is_dir=True)
     return path
 
 
@@ -70,8 +73,11 @@ class StateDB:
     def __init__(self, db_path: Optional[Path] = None) -> None:
         self.db_path = db_path or (get_app_support_dir() / "vault.db")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        enforce_private_permissions(self.db_path.parent, is_dir=True)
+        self.vault = CryptoVault(self.db_path.parent)
         self._lock = threading.RLock()
         self._init_schema()
+        enforce_private_permissions(self.db_path, is_dir=False)
 
     @contextlib.contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -100,6 +106,7 @@ class StateDB:
                 CREATE TABLE IF NOT EXISTS accounts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     apple_id TEXT UNIQUE NOT NULL,
+                    apple_id_hmac TEXT NOT NULL DEFAULT '',
                     label TEXT NOT NULL DEFAULT '',
                     domain TEXT NOT NULL DEFAULT 'com',
                     adp_web_access INTEGER NOT NULL DEFAULT 0,
@@ -165,11 +172,53 @@ class StateDB:
                     ON synced_items(created_ts DESC);
                 """
             )
+            # Migrate older v1.0/v1.1 tables cleanly to encrypted account identifiers
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(accounts)").fetchall()}
+            if "apple_id_hmac" not in cols:
+                conn.execute("ALTER TABLE accounts ADD COLUMN apple_id_hmac TEXT NOT NULL DEFAULT ''")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_accounts_hmac ON accounts(apple_id_hmac)"
+            )
+            legacy_rows = conn.execute("SELECT id, apple_id, label, apple_id_hmac FROM accounts").fetchall()
+            for row in legacy_rows:
+                raw_email = row["apple_id"]
+                raw_label = row["label"]
+                needs_update = False
+                plain_email = raw_email
+                if raw_email.startswith("enc:"):
+                    try:
+                        plain_email = self.vault.decrypt_str(raw_email, "acct.apple_id")
+                    except ValueError:
+                        continue
+                else:
+                    needs_update = True
+                enc_email = raw_email if raw_email.startswith("enc:") else self.vault.encrypt_str(plain_email, "acct.apple_id")
+                enc_label = raw_label if raw_label.startswith("enc:") else self.vault.encrypt_str(raw_label, "acct.label")
+                blind = self.vault.blind_index(plain_email)
+                if needs_update or row["apple_id_hmac"] != blind or not raw_label.startswith("enc:"):
+                    conn.execute(
+                        "UPDATE accounts SET apple_id = ?, apple_id_hmac = ?, label = ? WHERE id = ?",
+                        (enc_email, blind, enc_label, row["id"]),
+                    )
+
             for key, val in DEFAULT_SETTINGS.items():
                 conn.execute(
                     "INSERT OR IGNORE INTO settings(key, value_json) VALUES (?, ?)",
                     (key, json.dumps(val)),
                 )
+
+    def _decrypt_account_row(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        try:
+            d["apple_id"] = self.vault.decrypt_str(d.get("apple_id", ""), "acct.apple_id")
+        except ValueError:
+            d["apple_id"] = ""
+        try:
+            d["label"] = self.vault.decrypt_str(d.get("label", ""), "acct.label")
+        except ValueError:
+            d["label"] = ""
+        d.pop("apple_id_hmac", None)
+        return d
 
     def get_settings(self) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:
@@ -200,7 +249,7 @@ class StateDB:
             rows = conn.execute(
                 "SELECT * FROM accounts ORDER BY is_active DESC, id ASC"
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [self._decrypt_account_row(r) for r in rows]
 
     def get_active_account(self) -> Optional[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
@@ -208,16 +257,16 @@ class StateDB:
                 "SELECT * FROM accounts WHERE is_active = 1 ORDER BY id ASC LIMIT 1"
             ).fetchone()
             if row:
-                return dict(row)
+                return self._decrypt_account_row(row)
             row = conn.execute("SELECT * FROM accounts ORDER BY id ASC LIMIT 1").fetchone()
-            return dict(row) if row else None
+            return self._decrypt_account_row(row) if row else None
 
     def get_account(self, account_id: int) -> Optional[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM accounts WHERE id = ?", (account_id,)
             ).fetchone()
-            return dict(row) if row else None
+            return self._decrypt_account_row(row) if row else None
 
     def upsert_account(
         self,
@@ -232,58 +281,86 @@ class StateDB:
     ) -> Dict[str, Any]:
         apple_id_clean = apple_id.strip()
         if not apple_id_clean:
-            raise ValueError("Apple ID cannot be empty")
+            raise ValueError("Email (Apple ID) cannot be empty")
         domain_clean = "cn" if domain == "cn" else "com"
-        safe_slug = "".join(c if c.isalnum() else "_" for c in apple_id_clean.lower())
-        cookie_dir = str(get_app_support_dir() / "cookies" / safe_slug)
+        blind = self.vault.blind_index(apple_id_clean)
+        cookie_dir = str(self.db_path.parent / "cookies" / blind[:24])
         Path(cookie_dir).mkdir(parents=True, exist_ok=True)
+        enforce_private_permissions(Path(cookie_dir), is_dir=True)
+
+        label_plain = (label or "").strip() or apple_id_clean.split("@")[0]
+        enc_email = self.vault.encrypt_str(apple_id_clean, "acct.apple_id")
+        enc_label = self.vault.encrypt_str(label_plain, "acct.label")
         now = time.time()
 
         with self._lock, self._connect() as conn:
             if set_active:
                 conn.execute("UPDATE accounts SET is_active = 0")
-            conn.execute(
-                """
-                INSERT INTO accounts(
-                    apple_id, label, domain, adp_web_access, cookie_dir,
-                    save_in_keychain, default_library, bandwidth_limit_mbps,
-                    is_active, created_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(apple_id) DO UPDATE SET
-                    label = excluded.label,
-                    domain = excluded.domain,
-                    adp_web_access = excluded.adp_web_access,
-                    save_in_keychain = excluded.save_in_keychain,
-                    default_library = excluded.default_library,
-                    bandwidth_limit_mbps = excluded.bandwidth_limit_mbps,
-                    is_active = CASE WHEN ? THEN 1 ELSE accounts.is_active END
-                """,
-                (
-                    apple_id_clean,
-                    label or apple_id_clean.split("@")[0],
-                    domain_clean,
-                    int(bool(adp_web_access)),
-                    cookie_dir,
-                    int(bool(save_in_keychain)),
-                    default_library or "PrimarySync",
-                    float(bandwidth_limit_mbps or 0.0),
-                    int(bool(set_active)),
-                    now,
-                    int(bool(set_active)),
-                ),
-            )
-            row = conn.execute(
-                "SELECT * FROM accounts WHERE apple_id = ?", (apple_id_clean,)
+            existing = conn.execute(
+                "SELECT id FROM accounts WHERE apple_id_hmac = ?", (blind,)
             ).fetchone()
-            return dict(row)
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE accounts SET
+                        apple_id = ?,
+                        label = ?,
+                        domain = ?,
+                        adp_web_access = ?,
+                        cookie_dir = ?,
+                        save_in_keychain = ?,
+                        default_library = ?,
+                        bandwidth_limit_mbps = ?,
+                        is_active = CASE WHEN ? THEN 1 ELSE is_active END
+                    WHERE id = ?
+                    """,
+                    (
+                        enc_email,
+                        enc_label,
+                        domain_clean,
+                        int(bool(adp_web_access)),
+                        cookie_dir,
+                        int(bool(save_in_keychain)),
+                        default_library or "PrimarySync",
+                        float(bandwidth_limit_mbps or 0.0),
+                        int(bool(set_active)),
+                        existing["id"],
+                    ),
+                )
+                row = conn.execute("SELECT * FROM accounts WHERE id = ?", (existing["id"],)).fetchone()
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO accounts(
+                        apple_id, apple_id_hmac, label, domain, adp_web_access, cookie_dir,
+                        save_in_keychain, default_library, bandwidth_limit_mbps,
+                        is_active, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        enc_email,
+                        blind,
+                        enc_label,
+                        domain_clean,
+                        int(bool(adp_web_access)),
+                        cookie_dir,
+                        int(bool(save_in_keychain)),
+                        default_library or "PrimarySync",
+                        float(bandwidth_limit_mbps or 0.0),
+                        int(bool(set_active)),
+                        now,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM accounts WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return self._decrypt_account_row(row)
 
     def set_active_account(self, account_id: int) -> Optional[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
             conn.execute("UPDATE accounts SET is_active = 0")
             conn.execute("UPDATE accounts SET is_active = 1 WHERE id = ?", (account_id,))
             row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
-            return dict(row) if row else None
+            return self._decrypt_account_row(row) if row else None
 
     def mark_account_authenticated(self, account_id: int) -> None:
         with self._lock, self._connect() as conn:
@@ -293,6 +370,10 @@ class StateDB:
             )
 
     def delete_account(self, account_id: int) -> None:
+        acct = self.get_account(account_id)
+        if acct:
+            cdir = Path(acct["cookie_dir"])
+            self.vault.wipe_runtime_dir(cdir)
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
             active = conn.execute("SELECT id FROM accounts WHERE is_active = 1").fetchone()
@@ -352,7 +433,7 @@ class StateDB:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT r.*, a.apple_id
+                SELECT r.*, a.apple_id AS encrypted_apple_id
                 FROM runs r
                 LEFT JOIN accounts a ON a.id = r.account_id
                 ORDER BY r.started_at DESC
@@ -360,7 +441,16 @@ class StateDB:
                 """,
                 (limit,),
             ).fetchall()
-            return [dict(r) for r in rows]
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                enc_id = d.pop("encrypted_apple_id", "") or ""
+                try:
+                    d["apple_id"] = self.vault.decrypt_str(enc_id, "acct.apple_id") if enc_id else ""
+                except ValueError:
+                    d["apple_id"] = ""
+                out.append(d)
+            return out
 
     def upsert_synced_item(self, item: Dict[str, Any]) -> None:
         now = time.time()

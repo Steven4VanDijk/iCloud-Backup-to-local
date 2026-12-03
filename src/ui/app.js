@@ -1,6 +1,9 @@
 (() => {
   const urlParams = new URLSearchParams(window.location.search);
   const AUTH_TOKEN = urlParams.get("token") || "";
+  if (urlParams.has("token") && window.history && window.history.replaceState) {
+    window.history.replaceState({}, document.title, window.location.pathname);
+  }
   const hasNativeBridge = Boolean(
     window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.native
   );
@@ -130,6 +133,19 @@
     if (tabName === "verify") loadVerifyInitial();
     if (tabName === "automation") loadAutomation();
     if (tabName === "storage") refreshDrives();
+  }
+
+  function goToSignIn() {
+    switchTab("account");
+    setTimeout(() => {
+      if (state.auth && state.auth.requires_mfa) {
+        $("mfaCodeInput").focus();
+      } else if (!$("acctAppleId").value) {
+        $("acctAppleId").focus();
+      } else {
+        $("acctPassword").focus();
+      }
+    }, 50);
   }
 
   // Theme
@@ -370,17 +386,35 @@
   function renderAuthAndAccounts() {
     const auth = state.auth || {};
     const acct = auth.account;
-    if (acct) {
-      $("sidebarAccountMini").textContent = acct.apple_id;
-      $("authHeaderBadge").textContent = auth.authenticated ? `☁️ ${acct.apple_id}` : `🔒 ${acct.apple_id} (Sign-in needed)`;
-      $("authHeaderBadge").className = `badge ${auth.authenticated ? "ok" : "warning"}`;
+    const topBtn = $("authHeaderBadge");
+    const sideLabel = $("sidebarAccountMini");
+    const sideDot = $("sidebarAcctDot");
+
+    if (auth.requires_mfa) {
+      sideLabel.textContent = "2FA Required · Verify";
+      sideDot.className = "dot need_mfa";
+      topBtn.textContent = "🔐 2FA Required · Enter Code →";
+      topBtn.className = "badge auth-btn warning";
+    } else if (auth.authenticated && acct) {
+      const displayName = acct.label || acct.apple_id;
+      sideLabel.textContent = displayName;
+      sideDot.className = "dot completed";
+      topBtn.textContent = `☁️ ${displayName}`;
+      topBtn.className = "badge auth-btn ok";
+    } else if (acct) {
+      const displayName = acct.label || acct.apple_id;
+      sideLabel.textContent = `${displayName} · Sign In`;
+      sideDot.className = "dot paused";
+      topBtn.textContent = `🔒 ${displayName} · Sign In →`;
+      topBtn.className = "badge auth-btn warning";
     } else {
-      $("sidebarAccountMini").textContent = "No Apple ID signed in";
-      $("authHeaderBadge").textContent = "Not Signed In";
-      $("authHeaderBadge").className = "badge warning";
+      sideLabel.textContent = "Sign In to iCloud";
+      sideDot.className = "dot idle";
+      topBtn.textContent = "Not Signed In · Sign In →";
+      topBtn.className = "badge auth-btn warning";
     }
 
-    // MFA card
+    // MFA card: strictly shown only when required
     const mfaCard = $("mfaCard");
     if (auth.requires_mfa && auth.mfa) {
       mfaCard.classList.remove("hidden");
@@ -423,18 +457,20 @@
       state.selectedSmsDeviceId = null;
     }
 
-    // Accounts list
-    const acctsSig = JSON.stringify((state.accounts || []).map((a) => [a.id, a.is_active, a.apple_id, a.domain, a.adp_web_access]));
+    // Saved profiles card: only show when 1+ accounts exist
+    const accts = state.accounts || [];
+    $("savedAccountsCard").classList.toggle("hidden", accts.length === 0);
+    const acctsSig = JSON.stringify(accts.map((a) => [a.id, a.is_active, a.apple_id, a.label]));
     if ($("accountsListBox").dataset.sig === acctsSig) return;
     $("accountsListBox").dataset.sig = acctsSig;
-    $("accountsListBox").innerHTML = (state.accounts || []).length
-      ? state.accounts
+    $("accountsListBox").innerHTML = accts.length
+      ? accts
           .map(
             (a) => `
           <div class="acct-row ${a.is_active ? "active" : ""}">
             <div>
               <strong>${esc(a.label || a.apple_id)}</strong>
-              <div class="small muted">${esc(a.apple_id)} • .${esc(a.domain)} ${a.adp_web_access ? "• ADP" : ""}</div>
+              <div class="small muted">${esc(a.apple_id)}</div>
             </div>
             <div class="btn-group">
               ${a.is_active ? `<span class="badge ok">Active</span>` : `<button class="btn secondary small-btn act-btn" data-id="${a.id}">Switch</button>`}
@@ -443,7 +479,7 @@
           </div>`
           )
           .join("")
-      : `<div class="muted small">No accounts saved yet. Sign in on the left.</div>`;
+      : "";
 
     $("accountsListBox").querySelectorAll(".act-btn").forEach((b) => {
       b.addEventListener("click", async () => {
@@ -603,6 +639,9 @@
 
   // Event Wiring
   function bindEvents() {
+    $("authHeaderBadge").addEventListener("click", goToSignIn);
+    $("sidebarAccountBtn").addEventListener("click", goToSignIn);
+
     document.querySelectorAll(".nav-item").forEach((b) =>
       b.addEventListener("click", () => switchTab(b.dataset.tab))
     );
@@ -674,17 +713,22 @@
             label: $("acctLabel").value,
             apple_id: $("acctAppleId").value,
             password: $("acctPassword").value || null,
-            domain: $("acctDomain").value,
-            default_library: $("acctLibrary").value,
-            save_in_keychain: $("acctSaveKeychain").checked,
-            adp_web_access: $("acctAdp").checked,
+            domain: $("acctDomain") ? $("acctDomain").value : "com",
+            default_library: state.settings.library || "PrimarySync",
+            save_in_keychain: true,
+            adp_web_access: $("acctAdp") ? $("acctAdp").checked : false,
           },
         });
         state.accounts = res.accounts || [];
         state.auth = res;
         $("acctPassword").value = "";
         renderAuthAndAccounts();
-        fb.textContent = res.authenticated ? "Signed in and ready!" : (res.error || "Enter 6-digit 2FA code.");
+        fb.textContent = res.authenticated
+          ? "Signed in securely!"
+          : (res.error || (res.requires_mfa ? "Enter the 6-digit 2FA code below." : "Sign-in paused."));
+        if (res.requires_mfa) {
+          setTimeout(() => $("mfaCodeInput").focus(), 40);
+        }
       } catch (err) {
         fb.textContent = err.message;
       }

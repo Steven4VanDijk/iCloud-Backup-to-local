@@ -46,6 +46,19 @@ def _parse_range_header(range_header: str, file_size: int) -> Optional[tuple[int
         return None
 
 
+def _sanitize_account(acct: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not acct:
+        return None
+    return {k: v for k, v in acct.items() if k != "cookie_dir"}
+
+
+def _sanitize_auth(auth: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(auth)
+    if "account" in out:
+        out["account"] = _sanitize_account(out["account"])
+    return out
+
+
 def create_app(src_root: Path, auth_token: str = "") -> Flask:
     ui_dir = src_root / "ui"
     db = StateDB()
@@ -65,25 +78,65 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
     }
 
     @app.before_request
-    def _verify_token() -> Optional[Response]:
+    def _security_guard() -> Optional[Response]:
+        # Defend against DNS rebinding and cross-origin CSRF from other browser tabs
+        host_only = (request.host or "").split(":")[0].lower()
+        if host_only not in {"127.0.0.1", "localhost", "::1"}:
+            return make_response(jsonify({"error": "Forbidden host"}), 403)
+        fetch_site = (request.headers.get("Sec-Fetch-Site") or "").lower()
+        if fetch_site == "cross-site":
+            return make_response(jsonify({"error": "Cross-site requests blocked"}), 403)
+        origin = request.headers.get("Origin") or ""
+        if origin and not (origin.startswith("http://127.0.0.1") or origin.startswith("http://localhost")):
+            return make_response(jsonify({"error": "Forbidden origin"}), 403)
+
         if not auth_token:
             return None
         if request.path in {"/", "/api/health"} or request.path.startswith("/static/"):
             return None
-        supplied = request.headers.get("X-Vault-Token") or request.args.get("token") or ""
+        supplied = (
+            request.headers.get("X-Vault-Token")
+            or request.cookies.get("vault_session")
+            or request.args.get("token")
+            or ""
+        )
         if not secrets.compare_digest(supplied, auth_token):
             return make_response(jsonify({"error": "Unauthorized"}), 401)
         return None
 
     @app.after_request
-    def _no_cache(resp: Response) -> Response:
+    def _security_headers(resp: Response) -> Response:
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "img-src 'self' data: blob:; "
+            "media-src 'self' blob:; "
+            "style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; "
+            "connect-src 'self'; "
+            "frame-ancestors 'none'; "
+            "base-uri 'none'; "
+            "form-action 'self'"
+        )
         if request.path.startswith("/api/") or request.path == "/":
-            resp.headers["Cache-Control"] = "no-store"
+            resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
         return resp
 
     @app.route("/")
     def index() -> Response:
-        return send_from_directory(str(ui_dir), "index.html")
+        resp = make_response(send_from_directory(str(ui_dir), "index.html"))
+        supplied = request.args.get("token") or ""
+        if auth_token and secrets.compare_digest(supplied, auth_token):
+            resp.set_cookie(
+                "vault_session",
+                auth_token,
+                httponly=True,
+                samesite="Strict",
+                path="/",
+            )
+        return resp
 
     @app.route("/api/health", methods=["GET"])
     def health() -> Response:
@@ -98,8 +151,8 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
                 "settings": settings,
                 "storage": inspect_storage_path(target_dir),
                 "drives": list_storage_drives(),
-                "accounts": db.list_accounts(),
-                "auth": engine.get_auth_status(),
+                "accounts": [_sanitize_account(a) for a in db.list_accounts()],
+                "auth": _sanitize_auth(engine.get_auth_status()),
                 "runs": db.list_runs(25),
                 "telemetry": telemetry.snapshot(),
                 "automation": get_automation_status(db),
@@ -111,7 +164,7 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
         settings = db.get_settings()
         snap = telemetry.snapshot()
         snap["storage"] = inspect_storage_path(settings["target_dir"])
-        snap["auth"] = engine.get_auth_status()
+        snap["auth"] = _sanitize_auth(engine.get_auth_status())
         return jsonify(snap)
 
     # ------------------------------------------------------------------
@@ -164,7 +217,12 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
     # ------------------------------------------------------------------
     @app.route("/api/accounts", methods=["GET"])
     def list_accounts() -> Response:
-        return jsonify({"accounts": db.list_accounts(), "auth": engine.get_auth_status()})
+        return jsonify(
+            {
+                "accounts": [_sanitize_account(a) for a in db.list_accounts()],
+                "auth": _sanitize_auth(engine.get_auth_status()),
+            }
+        )
 
     @app.route("/api/accounts/auth", methods=["POST"])
     def auth_account() -> Response:
@@ -175,12 +233,12 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
                 password=body.get("password"),
                 domain=body.get("domain", "com"),
                 adp_web_access=bool(body.get("adp_web_access", False)),
-                save_in_keychain=bool(body.get("save_in_keychain", True)),
+                save_in_keychain=True,
                 label=body.get("label", ""),
                 bandwidth_limit_mbps=float(body.get("bandwidth_limit_mbps", 0.0) or 0.0),
                 default_library=body.get("default_library", "PrimarySync"),
             )
-            return jsonify({"accounts": db.list_accounts(), **res})
+            return jsonify({"accounts": [_sanitize_account(a) for a in db.list_accounts()], **_sanitize_auth(res)})
         except Exception as exc:
             return make_response(jsonify({"error": str(exc)}), 400)
 
@@ -193,7 +251,7 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
             code=body.get("code", ""),
             sms_device_id=body.get("sms_device_id"),
         )
-        return jsonify({"accounts": db.list_accounts(), **res})
+        return jsonify({"accounts": [_sanitize_account(a) for a in db.list_accounts()], **_sanitize_auth(res)})
 
     @app.route("/api/accounts/sms", methods=["POST"])
     def send_sms() -> Response:
@@ -208,12 +266,23 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
         acct = db.set_active_account(acct_id)
         if not acct:
             return make_response(jsonify({"error": "Account not found"}), 404)
-        return jsonify({"account": acct, "accounts": db.list_accounts(), "auth": engine.get_auth_status(acct_id)})
+        return jsonify(
+            {
+                "account": _sanitize_account(acct),
+                "accounts": [_sanitize_account(a) for a in db.list_accounts()],
+                "auth": _sanitize_auth(engine.get_auth_status(acct_id)),
+            }
+        )
 
     @app.route("/api/accounts/<int:account_id>", methods=["DELETE"])
     def remove_account(account_id: int) -> Response:
         db.delete_account(account_id)
-        return jsonify({"accounts": db.list_accounts(), "auth": engine.get_auth_status()})
+        return jsonify(
+            {
+                "accounts": [_sanitize_account(a) for a in db.list_accounts()],
+                "auth": _sanitize_auth(engine.get_auth_status()),
+            }
+        )
 
     @app.route("/api/icloud/libraries", methods=["GET"])
     def icloud_libraries() -> Response:
@@ -403,6 +472,7 @@ def _watch_parent_pid(parent_pid: int, engine: BackupEngine, telemetry: Telemetr
             os.kill(parent_pid, 0)
         except OSError:
             engine.cancel()
+            engine.cleanup_sessions()
             telemetry.stop_sampler()
             os._exit(0)
 
@@ -430,6 +500,7 @@ def main() -> int:
 
     def _handle_sig(_signum: int, _frame: Any) -> None:
         deps["engine"].cancel()
+        deps["engine"].cleanup_sessions()
         deps["telemetry"].stop_sampler()
         sys.exit(0)
 

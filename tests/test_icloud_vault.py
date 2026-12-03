@@ -385,6 +385,67 @@ class ICloudVaultTests(unittest.TestCase):
         self.assertTrue(res["authenticated"])
         self.assertEqual(fake.validated_push, ["672135"])
 
+    def test_crypto_vault_db_encryption_and_security_headers(self) -> None:
+        import sqlite3
+        from backend.crypto_vault import CryptoVault, aes_gcm_decrypt, aes_gcm_encrypt
+
+        # 1. Verify AES-256-GCM encryption & tamper detection
+        key = os.urandom(32)
+        blob = aes_gcm_encrypt(key, b"super-secret-cookie", b"cookie.dat")
+        self.assertNotIn(b"super-secret-cookie", blob)
+        self.assertEqual(aes_gcm_decrypt(key, blob, b"cookie.dat"), b"super-secret-cookie")
+        tampered = bytearray(blob)
+        tampered[-1] ^= 0xFF
+        with self.assertRaises(ValueError):
+            aes_gcm_decrypt(key, bytes(tampered), b"cookie.dat")
+
+        # 2. Verify cookie dir sealing shreds plaintext & restores via runtime dir
+        vault = CryptoVault(self.tmp_path / "vault_box")
+        plain_dir = self.tmp_path / "plain_cookies"
+        sealed_dir = self.tmp_path / "sealed_cookies"
+        plain_dir.mkdir()
+        (plain_dir / "session.txt").write_text("TOKEN=XYZ_SECRET", encoding="utf-8")
+        vault.seal_cookie_dir(sealed_dir, plain_dir)
+        self.assertFalse((plain_dir / "session.txt").exists())
+        vault_file = sealed_dir / "session.txt.vault"
+        self.assertTrue(vault_file.is_file())
+        self.assertNotIn(b"TOKEN=XYZ_SECRET", vault_file.read_bytes())
+        rt = vault.unseal_to_runtime_dir(sealed_dir)
+        try:
+            self.assertEqual((rt / "session.txt").read_text(encoding="utf-8"), "TOKEN=XYZ_SECRET")
+        finally:
+            vault.wipe_runtime_dir(rt)
+
+        # 3. Verify SQLite stores apple_id and label encrypted on disk
+        self.db.upsert_account("hidden@icloud.com", label="PrivateVault")
+        raw_conn = sqlite3.connect(str(self.db.db_path))
+        row = raw_conn.execute("SELECT apple_id, label FROM accounts").fetchone()
+        raw_conn.close()
+        self.assertTrue(row[0].startswith("enc:"))
+        self.assertTrue(row[1].startswith("enc:"))
+        self.assertNotIn("hidden@icloud.com", row[0])
+        self.assertNotIn("PrivateVault", row[1])
+        self.assertEqual(self.db.get_active_account()["apple_id"], "hidden@icloud.com")
+
+        # 4. Verify Flask security headers, cross-site blocking, HttpOnly cookie, & sanitized accounts
+        app = create_app(SRC_DIR, auth_token="tok-sec")
+        client = app.test_client()
+        r_index = client.get("/?token=tok-sec")
+        self.assertEqual(r_index.status_code, 200)
+        self.assertEqual(r_index.headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(r_index.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertIn("default-src 'self'", r_index.headers.get("Content-Security-Policy", ""))
+        self.assertIn("HttpOnly", r_index.headers.get("Set-Cookie", ""))
+
+        r_boot = client.get("/api/bootstrap")  # authenticated via HttpOnly session cookie
+        self.assertEqual(r_boot.status_code, 200)
+        self.assertNotIn("cookie_dir", r_boot.get_json()["accounts"][0])
+
+        r_csrf = client.get("/api/bootstrap", headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(r_csrf.status_code, 403)
+        r_host = client.get("/api/bootstrap", headers={"Host": "evil.example.com:80"})
+        self.assertEqual(r_host.status_code, 403)
+
     def test_app_bundle_validity(self) -> None:
         app_bundle = ROOT_DIR / "iCloud Vault.app"
         plist_path = app_bundle / "Contents" / "Info.plist"
@@ -397,7 +458,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.1.2")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.2.0")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
         cs = subprocess.run(
             ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],

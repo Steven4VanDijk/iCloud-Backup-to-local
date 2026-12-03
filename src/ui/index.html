@@ -26,7 +26,7 @@
           </svg>
         </div>
         <div>
-          <div class="brand-name">iCloud Vault <span class="muted small">v1.1.2</span></div>
+          <div class="brand-name">iCloud Vault <span class="muted small">v1.2.0</span></div>
           <div class="brand-sub">macOS Photo &amp; Video Backup</div>
         </div>
       </div>
@@ -62,7 +62,11 @@
       </nav>
 
       <div class="sidebar-footer">
-        <div class="acct-mini" id="sidebarAccountMini">No Apple ID signed in</div>
+        <button type="button" class="acct-mini-btn" id="sidebarAccountBtn" title="Open iCloud Sign-In">
+          <span class="dot idle" id="sidebarAcctDot"></span>
+          <span class="acct-mini-label" id="sidebarAccountMini">Sign In to iCloud</span>
+          <span class="acct-mini-arrow">→</span>
+        </button>
         <div class="theme-row">
           <span class="muted small">Theme</span>
           <select id="themeSelect" class="select-compact">
@@ -76,6 +80,10 @@
 
     <!-- Main Workspace -->
     <main class="main-area">
+      <div class="global-corner-bar">
+        <span class="badge" id="sleepGuardBadge" title="Mac Sleep Guard (caffeinate)">☕ Sleep Guard On</span>
+        <button type="button" class="badge auth-btn warning" id="authHeaderBadge" title="Go to iCloud Sign-In">Not Signed In</button>
+      </div>
       <div id="toastBanner" class="toast hidden"></div>
 
       <!-- TAB 1: LIVE BACKUP DASHBOARD -->
@@ -84,10 +92,6 @@
           <div>
             <h1>Live Backup Telemetry</h1>
             <p class="muted" id="phaseDetailText">Choose a storage drive and run Pre-Flight Scan or Start Backup.</p>
-          </div>
-          <div class="header-actions">
-            <span class="badge" id="sleepGuardBadge" title="Mac Sleep Guard (caffeinate)">☕ Sleep Guard On</span>
-            <span class="badge" id="authHeaderBadge">Not Signed In</span>
           </div>
         </header>
 
@@ -294,93 +298,51 @@
       <section class="tab-panel" id="tab-account">
         <header class="page-head">
           <div>
-            <h1>iCloud Accounts &amp; Two-Factor Auth</h1>
-            <p class="muted">Connect one or more Apple IDs. Passwords stay in macOS Keychain; cookies renew seamlessly.</p>
+            <h1>Sign In to iCloud</h1>
+            <p class="muted">Credentials and session tokens are protected with macOS Keychain &amp; AES-256-GCM encryption.</p>
           </div>
         </header>
 
-        <div class="two-col">
+        <div class="signin-wrap">
           <div class="card">
-            <div class="card-head"><h3>Sign In / Add Apple ID</h3></div>
+            <div class="card-head">
+              <h3>iCloud Account</h3>
+              <span class="badge ok">🔒 AES-256-GCM</span>
+            </div>
             <div class="form-stack">
-              <label>Profile Label
-                <input type="text" id="acctLabel" class="input" placeholder="e.g. Personal, Family" />
+              <label>Profile Name
+                <input type="text" id="acctLabel" class="input" placeholder="Personal" autocomplete="off" />
               </label>
-              <label>Apple ID (Email)
-                <input type="email" id="acctAppleId" class="input" placeholder="name@icloud.com" />
+              <label>Email
+                <input type="email" id="acctAppleId" class="input" placeholder="name@icloud.com" autocomplete="username" />
               </label>
-              <label>Password <span class="muted small">(blank = use saved macOS Keychain / session)</span>
-                <input type="password" id="acctPassword" class="input" placeholder="••••••••••••" />
+              <label>Password
+                <input type="password" id="acctPassword" class="input" placeholder="••••••••••••" autocomplete="current-password" />
               </label>
-              <div class="form-row">
-                <label class="grow">iCloud Domain
-                  <select id="acctDomain" class="input">
-                    <option value="com">icloud.com (Global)</option>
-                    <option value="cn">icloud.com.cn (Mainland China)</option>
-                  </select>
-                </label>
-                <label class="grow">Default Library
-                  <input type="text" id="acctLibrary" class="input" value="PrimarySync" />
-                </label>
-              </div>
-              <label class="check-row">
-                <input type="checkbox" id="acctSaveKeychain" checked />
-                <span>Save password securely in macOS Keychain</span>
-              </label>
-              <label class="check-row">
-                <input type="checkbox" id="acctAdp" />
-                <span>Request Advanced Data Protection web consent (--adp-web-access)</span>
-              </label>
-              <button class="btn primary" id="btnSignIn">Sign In / Connect iCloud</button>
+              <button class="btn primary" id="btnSignIn">Sign In</button>
               <div id="authFeedback" class="small muted"></div>
             </div>
           </div>
 
-          <div class="stack-col">
-            <!-- 2FA Panel -->
-            <div class="card hidden" id="mfaCard">
-              <div class="card-head">
-                <h3>Two-Factor Verification Required</h3>
-                <span class="badge warning">2FA</span>
-              </div>
-              <p class="small muted">Enter the 6-digit verification code sent to your trusted Apple device, or request an SMS below.</p>
-              <div class="form-row mt-sm">
-                <input type="text" id="mfaCodeInput" class="input mono-num" maxlength="6" placeholder="123456" />
-                <button class="btn primary" id="btnVerifyMfa">Verify Code</button>
-              </div>
-              <div id="mfaDevicesBox" class="mt-sm"></div>
-              <div id="mfaErrorBox" class="small error-text mt-sm"></div>
+          <!-- 2FA Panel: strictly hidden unless required -->
+          <div class="card hidden mt-md" id="mfaCard">
+            <div class="card-head">
+              <h3>Two-Factor Verification Required</h3>
+              <span class="badge warning">2FA</span>
             </div>
+            <p class="small muted">Enter the 6-digit verification code sent to your trusted Apple device, or request an SMS below.</p>
+            <div class="form-row mt-sm">
+              <input type="text" id="mfaCodeInput" class="input mono-num" maxlength="6" placeholder="123456" autocomplete="one-time-code" />
+              <button class="btn primary" id="btnVerifyMfa">Verify Code</button>
+            </div>
+            <div id="mfaDevicesBox" class="mt-sm"></div>
+            <div id="mfaErrorBox" class="small error-text mt-sm"></div>
+          </div>
 
-            <!-- Saved Accounts -->
-            <div class="card">
-              <div class="card-head"><h3>Saved Apple IDs</h3></div>
-              <div id="accountsListBox" class="stack-list"></div>
-            </div>
-
-            <!-- Bandwidth Limiter & Album Scope -->
-            <div class="card">
-              <div class="card-head">
-                <h3>Library Scope &amp; Bandwidth Limit</h3>
-                <button class="btn secondary small-btn" id="btnLoadLibraries">Load Albums</button>
-              </div>
-              <div class="form-stack">
-                <label>iCloud Photo Library
-                  <select id="selLibrary" class="input">
-                    <option value="PrimarySync">PrimarySync (Personal Library)</option>
-                  </select>
-                </label>
-                <label>Album Scope
-                  <select id="selAlbum" class="input">
-                    <option value="">Whole Library (All Photos &amp; Videos)</option>
-                  </select>
-                </label>
-                <label>Download Bandwidth Cap: <strong id="bwLabel" class="mono-num">Unlimited</strong>
-                  <input type="range" id="bwSlider" min="0" max="500" step="5" value="0" />
-                </label>
-                <button class="btn secondary" id="btnSaveScope">Save Scope &amp; Limit</button>
-              </div>
-            </div>
+          <!-- Saved Profiles: hidden until at least one profile exists -->
+          <div class="card hidden mt-md" id="savedAccountsCard">
+            <div class="card-head"><h3>Saved Profiles</h3></div>
+            <div id="accountsListBox" class="stack-list"></div>
           </div>
         </div>
       </section>
@@ -486,6 +448,43 @@
               <label>Exclude Filename Patterns (comma-separated)
                 <input type="text" id="fltExclude" class="input mono-text" placeholder="*.PNG, IMG_E*" />
               </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-lg">
+          <div class="card-head">
+            <h3>iCloud Library Scope, Region &amp; Bandwidth Limit</h3>
+            <button class="btn secondary small-btn" id="btnLoadLibraries">Load Albums</button>
+          </div>
+          <div class="two-col">
+            <div class="form-stack">
+              <label>iCloud Photo Library
+                <select id="selLibrary" class="input">
+                  <option value="PrimarySync">PrimarySync (Personal Library)</option>
+                </select>
+              </label>
+              <label>Album Scope
+                <select id="selAlbum" class="input">
+                  <option value="">Whole Library (All Photos &amp; Videos)</option>
+                </select>
+              </label>
+            </div>
+            <div class="form-stack">
+              <label>iCloud Region Domain
+                <select id="acctDomain" class="input">
+                  <option value="com">icloud.com (Global)</option>
+                  <option value="cn">icloud.com.cn (Mainland China)</option>
+                </select>
+              </label>
+              <label>Download Bandwidth Cap: <strong id="bwLabel" class="mono-num">Unlimited</strong>
+                <input type="range" id="bwSlider" min="0" max="500" step="5" value="0" />
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="acctAdp" />
+                <span>Advanced Data Protection web access (--adp-web-access)</span>
+              </label>
+              <button class="btn secondary" id="btnSaveScope">Save Scope &amp; Limit</button>
             </div>
           </div>
         </div>

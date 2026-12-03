@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.2.0 (2026-12-04)
+- Added reactive top-right and bottom-left Sign-In status buttons across the app that navigate directly to the iCloud Sign-In page.
+- Simplified the Sign-In page to show only Profile Name, Email, and Password, with the 2FA verification card strictly hidden unless Apple requires 2FA/2SA.
+- Encrypted account identifiers (`apple_id`, `label`) in SQLite and iCloud session/cookie files at rest using AES-256-GCM (`libcrypto` AEAD) with a 256-bit master key stored in macOS Keychain (`0700`/`0600` vault permissions + plaintext shredding).
+- Hardened local API server with `HttpOnly; SameSite=Strict` session cookies, Content-Security-Policy, Host/Origin DNS-rebinding & CSRF checks, auth brute-force rate limiting, and stripped internal `cookie_dir` paths from API JSON.
+
 ## v1.1.2 (2026-12-04)
 - Fixed `list index out of range` during 2FA verification and SMS code dispatch: `pyicloud_ipd` sets both `requires_2fa` and `requires_2sa` to `True` for HSA2 accounts, so `verify_mfa_code` and `send_mfa_sms` now check `requires_2fa` before `requires_2sa` and guard `trusted_devices` indexing.
 - Tracked selected SMS device ID in UI when verifying SMS-delivered 2FA codes.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import base64
 import datetime
 import fnmatch
@@ -174,6 +175,36 @@ class TokenBucketLimiter:
             time.sleep(min(0.08, max(0.005, needed)))
 
 
+class AuthRateLimiter:
+    """Protects sign-in and 2FA endpoints from automated brute-force guessing."""
+
+    def __init__(self, max_failures: int = 5, cooldown_seconds: float = 60.0) -> None:
+        self._lock = threading.Lock()
+        self._failures = 0
+        self._locked_until = 0.0
+        self.max_failures = max_failures
+        self.cooldown_seconds = cooldown_seconds
+
+    def check_allowed(self) -> Optional[float]:
+        with self._lock:
+            now = time.monotonic()
+            if now < self._locked_until:
+                return round(self._locked_until - now, 1)
+            return None
+
+    def record_failure(self) -> None:
+        with self._lock:
+            self._failures += 1
+            if self._failures >= self.max_failures:
+                self._locked_until = time.monotonic() + self.cooldown_seconds
+                self._failures = 0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._failures = 0
+            self._locked_until = 0.0
+
+
 class BackupEngine:
     """Coordinates iCloud authentication, pre-flight dry runs, live backups, and retries."""
 
@@ -182,7 +213,9 @@ class BackupEngine:
         self.telemetry = telemetry
         self._auth_lock = threading.RLock()
         self._sessions: Dict[int, PyiCloudService] = {}
+        self._runtime_cookie_dirs: Dict[int, Path] = {}
         self._pending_mfa: Dict[int, Dict[str, Any]] = {}
+        self._auth_limiter = AuthRateLimiter()
 
         self._worker_lock = threading.RLock()
         self._worker_thread: Optional[threading.Thread] = None
@@ -192,6 +225,41 @@ class BackupEngine:
         self._rate_limiter = TokenBucketLimiter(0.0)
 
         self._cached_plan: Optional[Dict[str, Any]] = None
+        atexit.register(self.cleanup_sessions)
+
+    def cleanup_sessions(self) -> None:
+        """Seal any active cookie files back to AES-256-GCM vault and shred plaintext temp dirs."""
+        with self._auth_lock:
+            for aid, rdir in list(self._runtime_cookie_dirs.items()):
+                acct = self.db.get_account(aid)
+                if acct and rdir.is_dir():
+                    # Copy-encrypt without deleting before wiping whole rdir
+                    try:
+                        for entry in rdir.iterdir():
+                            if entry.is_file():
+                                self.db.vault.seal_cookie_dir(Path(acct["cookie_dir"]), rdir)
+                                break
+                    except Exception:
+                        pass
+                self.db.vault.wipe_runtime_dir(rdir)
+            self._runtime_cookie_dirs.clear()
+
+    def _seal_cookies_snapshot(self, acct: Dict[str, Any], runtime_dir: Path) -> None:
+        """Encrypt current runtime cookies into persistent .vault files while session remains active."""
+        sealed_dir = Path(acct["cookie_dir"])
+        sealed_dir.mkdir(parents=True, exist_ok=True)
+        if not runtime_dir.is_dir():
+            return
+        from .crypto_vault import aes_gcm_encrypt, enforce_private_permissions
+
+        enforce_private_permissions(sealed_dir, is_dir=True)
+        for entry in runtime_dir.iterdir():
+            if not entry.is_file():
+                continue
+            enc = aes_gcm_encrypt(self.db.vault._key, entry.read_bytes(), entry.name.encode("utf-8"))
+            out = sealed_dir / f"{entry.name}.vault"
+            out.write_bytes(enc)
+            enforce_private_permissions(out, is_dir=False)
 
     # ------------------------------------------------------------------
     # Authentication & Session Management
@@ -266,6 +334,13 @@ class BackupEngine:
         bandwidth_limit_mbps: float = 0.0,
         default_library: str = "PrimarySync",
     ) -> Dict[str, Any]:
+        wait_s = self._auth_limiter.check_allowed()
+        if wait_s is not None:
+            return {
+                "authenticated": False,
+                "error": f"Too many failed attempts. Try again in {int(wait_s)}s.",
+            }
+
         acct = self.db.upsert_account(
             apple_id=apple_id,
             label=label,
@@ -287,7 +362,6 @@ class BackupEngine:
                 return None
 
         if not _pw_provider():
-            # Try cookie-only check only if password isn't available; PyiCloudService needs password if cookies expired
             cookie_dir = Path(acct["cookie_dir"])
             if not any(cookie_dir.glob("*")):
                 return {
@@ -298,15 +372,22 @@ class BackupEngine:
                 }
 
         with self._auth_lock:
+            old_runtime = self._runtime_cookie_dirs.pop(aid, None)
+            if old_runtime is not None:
+                self.db.vault.wipe_runtime_dir(old_runtime)
+            runtime_dir = self.db.vault.unseal_to_runtime_dir(Path(acct["cookie_dir"]))
+            self._runtime_cookie_dirs[aid] = runtime_dir
+
             try:
                 icloud = PyiCloudService(
                     acct["domain"],
                     acct["apple_id"],
                     _pw_provider,
-                    cookie_directory=acct["cookie_dir"],
+                    cookie_directory=str(runtime_dir),
                     ignore_indexing_state=False,
                 )
             except PyiCloudFailedLoginException as exc:
+                self._auth_limiter.record_failure()
                 return {
                     "authenticated": False,
                     "needs_password": True,
@@ -326,7 +407,9 @@ class BackupEngine:
                 except Exception as exc:
                     self.telemetry.log("warn", f"Could not store password in macOS Keychain: {exc}")
 
+            self._auth_limiter.reset()
             self._sessions[aid] = icloud
+            self._seal_cookies_snapshot(acct, runtime_dir)
 
             if icloud.requires_2fa:
                 try:
@@ -348,7 +431,7 @@ class BackupEngine:
 
             self._pending_mfa.pop(aid, None)
             self.db.mark_account_authenticated(aid)
-            self.telemetry.log("info", f"Signed in to iCloud ({acct['apple_id']})")
+            self.telemetry.log("info", f"Signed in to iCloud ({acct['label'] or 'profile'})")
             return {
                 "authenticated": True,
                 "requires_mfa": False,
@@ -375,6 +458,13 @@ class BackupEngine:
     def verify_mfa_code(
         self, account_id: int, code: str, sms_device_id: Any = None
     ) -> Dict[str, Any]:
+        wait_s = self._auth_limiter.check_allowed()
+        if wait_s is not None:
+            return {
+                "authenticated": False,
+                "requires_mfa": True,
+                "error": f"Too many failed attempts. Try again in {int(wait_s)}s.",
+            }
         acct = self.db.get_account(account_id)
         if not acct:
             return {"authenticated": False, "error": "Account not found."}
@@ -414,8 +504,14 @@ class BackupEngine:
                 err = "Invalid or expired verification code."
 
             if not verified:
+                self._auth_limiter.record_failure()
                 mfa_payload = self._build_mfa_payload(account_id, icloud, error=err)
                 return {"authenticated": False, "account": acct, **mfa_payload}
+
+            self._auth_limiter.reset()
+            rdir = self._runtime_cookie_dirs.get(account_id)
+            if rdir:
+                self._seal_cookies_snapshot(acct, rdir)
 
             if acct["adp_web_access"]:
                 try:
@@ -425,7 +521,7 @@ class BackupEngine:
 
             self._pending_mfa.pop(account_id, None)
             self.db.mark_account_authenticated(account_id)
-            self.telemetry.log("info", f"2FA verified for {acct['apple_id']}")
+            self.telemetry.log("info", f"2FA verified for {acct['label'] or 'profile'}")
             return {
                 "authenticated": True,
                 "requires_mfa": False,
