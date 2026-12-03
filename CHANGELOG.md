@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.2.1 (2026-12-04)
+- Fixed `Gone (410)` batch failures during long backups: Apple CloudKit `downloadURL` tokens expire after ~15 minutes. Added proactive 10-minute batch URL refresh (`_refresh_upcoming_urls`) and automatic reactive refresh on HTTP `410 Gone` without 12s wasted retry sleeps.
+
 ## v1.2.0 (2026-12-04)
 - Added reactive top-right and bottom-left Sign-In status buttons across the app that navigate directly to the iCloud Sign-In page.
 - Simplified the Sign-In page to show only Profile Name, Email, and Password, with the 2FA verification card strictly hidden unless Apple requires 2FA/2SA.

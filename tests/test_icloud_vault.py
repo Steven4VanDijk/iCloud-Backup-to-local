@@ -446,6 +446,57 @@ class ICloudVaultTests(unittest.TestCase):
         r_host = client.get("/api/bootstrap", headers={"Host": "evil.example.com:80"})
         self.assertEqual(r_host.status_code, 403)
 
+    def test_expired_url_410_gone_triggers_batch_refresh_and_succeeds(self) -> None:
+        from pyicloud_ipd.exceptions import PyiCloudAPIResponseException
+
+        t = TelemetryTracker()
+        t.start_sampler()
+        engine = BackupEngine(self.db, t)
+        acct = self.db.upsert_account("gone410@icloud.com", label="Gone410")
+        png_bytes = _make_tiny_png(self.tmp_path / "gone_sample.png")
+        dt = datetime.datetime(2025, 5, 1, 12, 0, tzinfo=datetime.timezone.utc)
+
+        class _ExpiringPhotoAsset(_FakePhotoAsset):
+            def __init__(self, expired: bool) -> None:
+                super().__init__("asset-410", "IMG_410.PNG", png_bytes, dt, AssetItemType.IMAGE)
+                self._expired = expired
+
+            def download(self, _session, url: str, start: int = 0):
+                if self._expired:
+                    raise PyiCloudAPIResponseException("Gone", "410")
+                return super().download(_session, url, start=start)
+
+        class _RefreshingAlbum:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __len__(self) -> int:
+                return 1
+
+            def __iter__(self):
+                self.calls += 1
+                # First iteration returns expired URL; refresh iteration returns fresh URL
+                return iter([_ExpiringPhotoAsset(expired=(self.calls == 1))])
+
+        album = _RefreshingAlbum()
+        fake_icloud = _FakePyiCloudService([])
+        fake_icloud.photos.private_libraries["PrimarySync"].all = album
+        fake_icloud.photos.all = album
+
+        try:
+            with patch.object(engine, "_ensure_icloud_session", return_value=(acct, fake_icloud)):
+                engine.start_backup(acct["id"], use_cached_plan=False)
+                while engine.is_busy():
+                    time.sleep(0.05)
+
+                snap = t.snapshot()
+                self.assertEqual(snap["state"], "completed")
+                self.assertEqual(snap["downloaded_items"], 1)
+                self.assertEqual(snap["failed_items"], 0)
+                self.assertGreaterEqual(album.calls, 2)
+        finally:
+            t.stop_sampler()
+
     def test_app_bundle_validity(self) -> None:
         app_bundle = ROOT_DIR / "iCloud Vault.app"
         plist_path = app_bundle / "Contents" / "Info.plist"
@@ -458,7 +509,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.2.0")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.2.1")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
         cs = subprocess.run(
             ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],

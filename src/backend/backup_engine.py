@@ -766,6 +766,8 @@ class BackupEngine:
                     "version": version,
                     "version_key": chosen_size.value,
                     "size_enum": chosen_size,
+                    "asset_rank": seen_count - 1,
+                    "fetched_at": time.time(),
                     "download_path": resolved_path,
                     "rel_path": rel_path,
                     "target_root": target_dir,
@@ -816,6 +818,8 @@ class BackupEngine:
                             "version": lp_ver,
                             "version_key": f"live_{lp_size_enum.value}",
                             "size_enum": lp_size_enum,
+                            "asset_rank": seen_count - 1,
+                            "fetched_at": time.time(),
                             "download_path": lp_resolved,
                             "rel_path": lp_rel,
                             "target_root": target_dir,
@@ -878,6 +882,8 @@ class BackupEngine:
             "account_id": acct["id"],
             "icloud": icloud,
             "settings": settings,
+            "raw_policy": raw_policy,
+            "source_album": source_album,
             "storage": storage,
             "summary": summary,
             "tasks": tasks,
@@ -1108,6 +1114,8 @@ class BackupEngine:
             expected_mount = storage["mount_point"]
             set_exif = bool(settings.get("set_exif_datetime", True))
             write_xmp = bool(settings.get("xmp_sidecar", False))
+            source_album = plan.get("source_album")
+            raw_policy = plan.get("raw_policy", RawTreatmentPolicy.AS_IS)
 
             for idx, task in enumerate(tasks, start=1):
                 if self._cancel_event.is_set():
@@ -1141,6 +1149,9 @@ class BackupEngine:
                     expected_mount=expected_mount,
                     set_exif=set_exif,
                     write_xmp=write_xmp,
+                    source_album=source_album,
+                    tasks=tasks,
+                    raw_policy=raw_policy,
                 )
 
             snap = self.telemetry.snapshot()
@@ -1198,6 +1209,65 @@ class BackupEngine:
         finally:
             self._stop_caffeinate()
 
+    def _refresh_upcoming_urls(
+        self,
+        source_album: Any,
+        tasks: List[Dict[str, Any]],
+        start_idx: int,
+        raw_policy: RawTreatmentPolicy,
+        window_size: int = 120,
+    ) -> int:
+        """Re-query CloudKit around the current asset rank to obtain fresh non-expired download URLs."""
+        if not source_album or not tasks or start_idx >= len(tasks):
+            return 0
+        target_rank = int(tasks[start_idx].get("asset_rank", 0))
+        window_tasks = tasks[start_idx : start_idx + window_size]
+        by_asset_id: Dict[str, List[Dict[str, Any]]] = {}
+        for t in window_tasks:
+            by_asset_id.setdefault(t["photo"].id, []).append(t)
+
+        if hasattr(source_album, "service_endpoint") and hasattr(source_album, "list_type"):
+            query_album: Any = PhotoAlbum(
+                source_album.params,
+                source_album.session,
+                source_album.service_endpoint,
+                source_album.name,
+                source_album.list_type,
+                source_album.obj_type,
+                query_filter=source_album.query_filter,
+                page_size=getattr(source_album, "page_size", 100),
+                zone_id=getattr(source_album, "_zone_id", None),
+            )
+            query_album.offset = max(0, target_rank - 10)
+        else:
+            query_album = source_album
+
+        refreshed = 0
+        now = time.time()
+        for scanned, fresh_photo in enumerate(query_album):
+            if self._cancel_event.is_set() or scanned > window_size + 120:
+                break
+            matching = by_asset_id.pop(fresh_photo.id, None)
+            if not matching:
+                continue
+            try:
+                versions_map = fresh_photo.versions_with_raw_policy(raw_policy)
+            except Exception:
+                continue
+            for t in matching:
+                sz = t["size_enum"]
+                if sz in versions_map:
+                    t["photo"] = fresh_photo
+                    t["version"] = versions_map[sz]
+                    t["fetched_at"] = now
+                    refreshed += 1
+            if not by_asset_id:
+                break
+
+        if refreshed > 0:
+            self.telemetry.log("info", f"Refreshed fresh iCloud download URLs for {refreshed} queued items.")
+        return refreshed
+
     def _execute_single_task(
         self,
         acct: Dict[str, Any],
@@ -1209,7 +1279,21 @@ class BackupEngine:
         expected_mount: str,
         set_exif: bool,
         write_xmp: bool,
+        source_album: Any = None,
+        tasks: Optional[List[Dict[str, Any]]] = None,
+        raw_policy: RawTreatmentPolicy = RawTreatmentPolicy.AS_IS,
     ) -> None:
+        # Proactively refresh CloudKit CDN URLs if >10 minutes have elapsed since scan
+        if (
+            tasks is not None
+            and source_album is not None
+            and time.time() - float(task.get("fetched_at", 0)) > 600
+        ):
+            try:
+                self._refresh_upcoming_urls(source_album, tasks, idx - 1, raw_policy)
+            except Exception as exc:
+                self.telemetry.log("warn", f"Could not pre-refresh download URLs: {exc}")
+
         photo: PhotoAsset = task["photo"]
         version = task["version"]
         download_path: str = task["download_path"]
@@ -1232,10 +1316,13 @@ class BackupEngine:
         success = False
         sha256_hex = ""
         err_msg = ""
+        url_refreshed_for_item = False
 
         for attempt in range(3):
             if self._cancel_event.is_set():
                 return
+            photo = task["photo"]
+            version = task["version"]
             try:
                 append_mode = os.path.exists(temp_path)
                 current_size = os.path.getsize(temp_path) if append_mode else 0
@@ -1246,6 +1333,8 @@ class BackupEngine:
 
                 resp = photo.download(icloud.photos.session, version.url, current_size)
                 try:
+                    if resp.status_code == 410:
+                        raise PyiCloudAPIResponseException("Gone", "410")
                     if not resp.ok:
                         raise RuntimeError(f"HTTP {resp.status_code} downloading {task['filename']}")
 
@@ -1327,6 +1416,15 @@ class BackupEngine:
                 err_msg = str(exc)
                 if "Invalid global session" in err_msg:
                     icloud.authenticate()
+                    if tasks is not None and source_album is not None:
+                        self._refresh_upcoming_urls(source_album, tasks, idx - 1, raw_policy)
+                elif ("410" in err_msg or "Gone" in err_msg) and not url_refreshed_for_item:
+                    url_refreshed_for_item = True
+                    if tasks is not None and source_album is not None:
+                        refreshed = self._refresh_upcoming_urls(source_album, tasks, idx - 1, raw_policy)
+                        if refreshed > 0:
+                            continue
+                    time.sleep(1)
                 else:
                     time.sleep((attempt + 1) * 2)
             except (ChunkedEncodingError, RequestsConnectionError, PyiCloudConnectionErrorException) as exc:
