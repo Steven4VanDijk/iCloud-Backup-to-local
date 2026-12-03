@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1.1 (2026-12-04)
+- Fixed JXA `-[NSNull count]` exception on launch by passing `$()` (`nil`) instead of JS `null` to Objective-C `NSFileManager` / `NSString` APIs.
+- Fixed JXA nil-wrapper truthiness check (`isPresent`) and `$.NSApplication.sharedApplication` references in `app_window.js`.
+
 ## v1.1 (2026-12-04)
 - Switched `.app` launcher from shell script + `osascript` to a native universal (`arm64` + `x86_64`) Mach-O stay-open Cocoa applet built via `osacompile -l JavaScript -s` and ad-hoc signed with `codesign`, fixing Dock icon bouncing on launch.
 - Added `--port 0 --port-file` dynamic port handoff in `backend.server` and `NSTask` process supervision in `app_window.js` with fallback error alerts and `~/Library/Logs/iCloudVault/app_backend.log` logging.

@@ -12,10 +12,14 @@ var backendTask = null;
 var portFilePath = "";
 var isRegistered = false;
 
+function isPresent(obj) {
+  return Boolean(obj) && (typeof obj.isNil !== "function" || !obj.isNil());
+}
+
 function envVar(name, fallback) {
   var env = $.NSProcessInfo.processInfo.environment;
   var val = env.objectForKey(name);
-  return val ? ObjC.unwrap(val) : fallback;
+  return isPresent(val) ? ObjC.unwrap(val) : fallback;
 }
 
 function stopBackend() {
@@ -29,7 +33,7 @@ function stopBackend() {
   }
   if (portFilePath) {
     try {
-      $.NSFileManager.defaultManager.removeItemAtPathError(portFilePath, null);
+      $.NSFileManager.defaultManager.removeItemAtPathError(portFilePath, $());
     } catch (e) {}
     portFilePath = "";
   }
@@ -68,20 +72,25 @@ function startBackendServer() {
   var homeDir = ObjC.unwrap($.NSHomeDirectory());
   var tmpDir = ObjC.unwrap($.NSTemporaryDirectory());
   var logDir = homeDir + "/Library/Logs/iCloudVault";
-  var logOk = fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(logDir, true, null, null);
-  var logPath = logOk ? (logDir + "/app_backend.log") : (tmpDir + "icloudvault_backend.log");
+  var logOk = fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(
+    logDir,
+    true,
+    $(),
+    $()
+  );
+  var logPath = logOk ? logDir + "/app_backend.log" : tmpDir + "icloudvault_backend.log";
   if (!fm.fileExistsAtPath(logPath)) {
-    fm.createFileAtPathContentsAttributes(logPath, $.NSData.data, null);
+    fm.createFileAtPathContentsAttributes(logPath, $.NSData.data, $());
   }
   var logHandle = $.NSFileHandle.fileHandleForWritingAtPath(logPath);
-  if (logHandle) {
+  if (isPresent(logHandle)) {
     logHandle.truncateFileAtOffset(0);
   }
 
   var myPid = $.NSProcessInfo.processInfo.processIdentifier;
   portFilePath = tmpDir + "icloudvault_" + myPid + ".port";
   try {
-    fm.removeItemAtPathError(portFilePath, null);
+    fm.removeItemAtPathError(portFilePath, $());
   } catch (e) {}
 
   var token = ObjC.unwrap($.NSUUID.UUID.UUIDString);
@@ -110,13 +119,12 @@ function startBackendServer() {
     String(myPid),
   ]);
   task.environment = envDict;
-  if (logHandle) {
+  if (isPresent(logHandle)) {
     task.standardOutput = logHandle;
     task.standardError = logHandle;
   }
 
-  var errPtr = Ref();
-  var started = task.launchAndReturnError(errPtr);
+  var started = task.launchAndReturnError($());
   if (!started) {
     showErrorAlert("Failed to Start Backend", "Could not launch Python server process.");
     return null;
@@ -132,9 +140,9 @@ function startBackendServer() {
       var raw = $.NSString.stringWithContentsOfFileEncodingError(
         portFilePath,
         $.NSUTF8StringEncoding,
-        null
+        $()
       );
-      if (raw) {
+      if (isPresent(raw)) {
         var trimmed = ObjC.unwrap(raw).trim();
         if (/^\d+$/.test(trimmed)) {
           boundPort = trimmed;
@@ -159,7 +167,7 @@ function startBackendServer() {
 
 function evalInWebView(jsCode) {
   if (!mainWebView) return;
-  mainWebView.evaluateJavaScriptCompletionHandler(jsCode, null);
+  mainWebView.evaluateJavaScriptCompletionHandler(jsCode, $());
 }
 
 function handleNativeMessage(msg) {
@@ -177,7 +185,7 @@ function handleNativeMessage(msg) {
       panel.directoryURL = $.NSURL.fileURLWithPath(startPath);
     }
     var res = panel.runModal;
-    if (res === $.NSModalResponseOK && panel.URL) {
+    if (res === $.NSModalResponseOK && isPresent(panel.URL)) {
       var chosen = ObjC.unwrap(panel.URL.path);
       evalInWebView("window.__onNativeFolderPicked(" + JSON.stringify(chosen) + ");");
     }
@@ -186,13 +194,13 @@ function handleNativeMessage(msg) {
     savePanel.title = "Export Backup Report";
     savePanel.nameFieldStringValue = msg.filename || "icloud_vault_report.csv";
     var saveRes = savePanel.runModal;
-    if (saveRes === $.NSModalResponseOK && savePanel.URL) {
+    if (saveRes === $.NSModalResponseOK && isPresent(savePanel.URL)) {
       var str = $(String(msg.content || ""));
       var ok = str.writeToURLAtomicallyEncodingError(
         savePanel.URL,
         true,
         $.NSUTF8StringEncoding,
-        null
+        $()
       );
       var savedPath = ObjC.unwrap(savePanel.URL.path);
       evalInWebView(
@@ -232,7 +240,7 @@ function ensureRegisteredSubclass() {
         types: ["void", ["id"]],
         implementation: function () {
           stopBackend();
-          $.NSApp.terminate(null);
+          $.NSApplication.sharedApplication.terminate($());
         },
       },
       "reloadPage:": {
@@ -249,13 +257,14 @@ function ensureRegisteredSubclass() {
 }
 
 function ensureMenus(handler) {
-  var mainMenu = $.NSApp.mainMenu;
-  if (!mainMenu) {
+  var app = $.NSApplication.sharedApplication;
+  var mainMenu = app.mainMenu;
+  if (!isPresent(mainMenu)) {
     mainMenu = $.NSMenu.alloc.init;
-    $.NSApp.mainMenu = mainMenu;
+    app.mainMenu = mainMenu;
   }
 
-  if (!mainMenu.itemWithTitle("Edit")) {
+  if (!isPresent(mainMenu.itemWithTitle("Edit"))) {
     var editMenuItem = $.NSMenuItem.alloc.init;
     var editMenu = $.NSMenu.alloc.initWithTitle("Edit");
     editMenu.addItemWithTitleActionKeyEquivalent("Undo", "undo:", "z");
@@ -269,7 +278,7 @@ function ensureMenus(handler) {
     mainMenu.addItem(editMenuItem);
   }
 
-  if (!mainMenu.itemWithTitle("View")) {
+  if (!isPresent(mainMenu.itemWithTitle("View"))) {
     var viewMenuItem = $.NSMenuItem.alloc.init;
     var viewMenu = $.NSMenu.alloc.initWithTitle("View");
     var reloadItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
@@ -286,15 +295,16 @@ function ensureMenus(handler) {
 }
 
 function openMainWindow() {
+  var app = $.NSApplication.sharedApplication;
   if (mainWindow) {
-    mainWindow.makeKeyAndOrderFront(null);
-    $.NSApp.activateIgnoringOtherApps(true);
+    mainWindow.makeKeyAndOrderFront($());
+    app.activateIgnoringOtherApps(true);
     return;
   }
 
   var serverUrl = startBackendServer();
   if (!serverUrl) {
-    $.NSApp.terminate(null);
+    app.terminate($());
     return;
   }
 
@@ -302,9 +312,8 @@ function openMainWindow() {
   var handler = $.VaultNativeHandler.alloc.init;
   ensureMenus(handler);
 
-  var screenFrame = $.NSScreen.mainScreen
-    ? $.NSScreen.mainScreen.visibleFrame
-    : $.NSMakeRect(0, 0, 1440, 900);
+  var scr = $.NSScreen.mainScreen;
+  var screenFrame = isPresent(scr) ? scr.visibleFrame : $.NSMakeRect(0, 0, 1440, 900);
   var width = Math.min(1340, Math.max(1080, screenFrame.size.width * 0.86));
   var height = Math.min(860, Math.max(700, screenFrame.size.height * 0.88));
   var originX = screenFrame.origin.x + (screenFrame.size.width - width) / 2;
@@ -341,8 +350,8 @@ function openMainWindow() {
   var nsUrl = $.NSURL.URLWithString(serverUrl);
   mainWebView.loadRequest($.NSURLRequest.requestWithURL(nsUrl));
 
-  mainWindow.makeKeyAndOrderFront(null);
-  $.NSApp.activateIgnoringOtherApps(true);
+  mainWindow.makeKeyAndOrderFront($());
+  app.activateIgnoringOtherApps(true);
 }
 
 // Entrypoints invoked by osacompile stay-open applet
