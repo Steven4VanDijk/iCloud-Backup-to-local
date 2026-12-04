@@ -26,7 +26,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "include_videos": True,
     "include_live_photos": True,
     "include_screenshots": True,
-    "library": "PrimarySync",
+    "library": "__ALL__",
     "album": "",
     "recent_limit": 0,
     "until_found": 0,

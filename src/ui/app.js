@@ -521,6 +521,7 @@
     $("fltCreatedAfter").value = s.created_after || "";
     $("fltCreatedBefore").value = s.created_before || "";
     $("fltExclude").value = s.exclude_patterns || "";
+    if ($("selLibrary")) $("selLibrary").value = s.library || "__ALL__";
     const bw = Number(s.bandwidth_limit_mbps || 0);
     $("bwSlider").value = bw;
     $("bwLabel").textContent = bw > 0 ? `${bw} Mbps` : "Unlimited";
@@ -757,12 +758,17 @@
       try {
         const res = await api("/api/icloud/libraries");
         const libs = res.libraries || [];
-        $("selLibrary").innerHTML = libs
-          .map((l) => `<option value="${esc(l.name)}">${esc(l.name)} (${esc(l.type)})</option>`)
-          .join("");
+        $("selLibrary").innerHTML =
+          `<option value="__ALL__">All Libraries (Personal + Shared)</option>` +
+          libs
+            .map((l) => {
+              const cnt = l.count != null ? ` — ${Number(l.count).toLocaleString()} items` : "";
+              return `<option value="${esc(l.name)}">${esc(l.name)} (${esc(l.type)}${cnt})</option>`;
+            })
+            .join("");
         const updateAlbums = () => {
           const libName = $("selLibrary").value;
-          const albs = (res.albums && res.albums[libName]) || [];
+          const albs = (res.albums && (res.albums[libName] || (libName === "__ALL__" ? res.albums["PrimarySync"] : []))) || [];
           $("selAlbum").innerHTML = `<option value="">Whole Library (All Photos &amp; Videos)</option>` +
             albs.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
         };

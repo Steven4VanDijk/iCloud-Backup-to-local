@@ -560,7 +560,11 @@ class BackupEngine:
 
         priv = icloud.photos.private_libraries or {"PrimarySync": icloud.photos}
         for name, lib_obj in priv.items():
-            libs.append({"name": name, "type": "private"})
+            try:
+                cnt = len(lib_obj.all)
+            except Exception:
+                cnt = None
+            libs.append({"name": name, "type": "private", "count": cnt})
             try:
                 albums_by_lib[name] = sorted(list(lib_obj.albums.keys()))
             except Exception:
@@ -568,8 +572,12 @@ class BackupEngine:
 
         try:
             shared = icloud.photos.shared_libraries or {}
-            for name in shared.keys():
-                libs.append({"name": name, "type": "shared"})
+            for name, lib_obj in shared.items():
+                try:
+                    cnt = len(lib_obj.all)
+                except Exception:
+                    cnt = None
+                libs.append({"name": name, "type": "shared", "count": cnt})
                 albums_by_lib[name] = []
         except Exception:
             pass
@@ -587,6 +595,8 @@ class BackupEngine:
         self, icloud: PyiCloudService, library_name: str, album_name: str
     ) -> Tuple[PhotoLibrary, PhotoAlbum]:
         lib_key = library_name or "PrimarySync"
+        if lib_key == "__ALL__":
+            lib_key = "PrimarySync"
         if lib_key in icloud.photos.private_libraries:
             lib = icloud.photos.private_libraries[lib_key]
         elif lib_key in icloud.photos.shared_libraries:
@@ -601,6 +611,32 @@ class BackupEngine:
             return lib, albums[album_name]
         return lib, lib.all
 
+    def _select_libraries_and_albums(
+        self, icloud: PyiCloudService, library_name: str, album_name: str
+    ) -> List[Tuple[str, PhotoLibrary, PhotoAlbum]]:
+        lib_key = (library_name or "__ALL__").strip()
+        if lib_key != "__ALL__" or album_name:
+            lib, alb = self._select_library_and_album(icloud, lib_key, album_name)
+            display_key = "PrimarySync" if lib_key == "__ALL__" else lib_key
+            return [(display_key, lib, alb)]
+
+        selected: List[Tuple[str, PhotoLibrary, PhotoAlbum]] = []
+        seen_names: set[str] = set()
+        priv = icloud.photos.private_libraries or {"PrimarySync": icloud.photos}
+        for name, lib in priv.items():
+            if name not in seen_names:
+                seen_names.add(name)
+                selected.append((name, lib, lib.all))
+        try:
+            shared = icloud.photos.shared_libraries or {}
+            for name, lib in shared.items():
+                if name not in seen_names:
+                    seen_names.add(name)
+                    selected.append((name, lib, lib.all))
+        except Exception:
+            pass
+        return selected
+
     def _plan_assets(
         self,
         acct: Dict[str, Any],
@@ -610,8 +646,8 @@ class BackupEngine:
     ) -> Dict[str, Any]:
         target_dir = normalize_target_root(settings["target_dir"])
         album_name = (settings.get("album") or "").strip()
-        library_name = (settings.get("library") or acct.get("default_library") or "PrimarySync").strip()
-        _lib, source_album = self._select_library_and_album(icloud, library_name, album_name)
+        library_name = (settings.get("library") or acct.get("default_library") or "__ALL__").strip()
+        lib_sources = self._select_libraries_and_albums(icloud, library_name, album_name)
 
         size_enum = _resolve_size_enum(settings.get("size", "original"))
         lp_size_enum = _resolve_lp_size_enum(settings.get("live_photo_size", "original"))
@@ -636,13 +672,33 @@ class BackupEngine:
         recent_limit = int(settings.get("recent_limit") or 0)
         until_found = int(settings.get("until_found") or 0)
 
-        try:
-            album_total = len(source_album)
-        except Exception:
-            album_total = 0
+        album_total = 0
+        libraries_breakdown: List[Dict[str, Any]] = []
+        for lib_label, _lib_obj, src_album in lib_sources:
+            try:
+                cnt = len(src_album)
+            except Exception:
+                cnt = 0
+            album_total += cnt
+            libraries_breakdown.append({"name": lib_label, "count": cnt})
+
+        # Warn if user only selected PrimarySync while Shared Libraries exist
+        if library_name != "__ALL__":
+            try:
+                shared_libs = icloud.photos.shared_libraries or {}
+                if shared_libs:
+                    shared_total = sum(len(sl.all) for sl in shared_libs.values())
+                    if shared_total > 0:
+                        self.telemetry.log(
+                            "warn",
+                            f"Shared Photo Library has {shared_total} additional items. Switch Library Scope to 'All Libraries (Personal + Shared)' in Filters & Organization to include them.",
+                        )
+            except Exception:
+                pass
 
         self.telemetry.total_items = album_total
-        self.telemetry.log("info", f"Scanning iCloud ({library_name}{f' / {album_name}' if album_name else ''})...")
+        lib_desc = ", ".join(f"{b['name']} ({b['count']})" for b in libraries_breakdown)
+        self.telemetry.log("info", f"Scanning iCloud: {lib_desc}{f' / {album_name}' if album_name else ''}...")
 
         tasks: List[Dict[str, Any]] = []
         preview_items: List[Dict[str, Any]] = []
@@ -659,199 +715,211 @@ class BackupEngine:
             "already_backed_up_bytes": 0,
             "to_download_count": 0,
             "to_download_bytes": 0,
+            "skipped_unreadable_count": 0,
         }
 
-        for photo in source_album:
+        for lib_label, _lib_obj, source_album in lib_sources:
             if self._cancel_event.is_set():
                 break
-            seen_count += 1
-            if recent_limit > 0 and seen_count > recent_limit:
+            if recent_limit > 0 and seen_count >= recent_limit:
                 break
+            lib_rank = 0
+            for photo in source_album:
+                if self._cancel_event.is_set():
+                    break
+                seen_count += 1
+                lib_rank += 1
+                if recent_limit > 0 and seen_count > recent_limit:
+                    break
 
-            try:
-                created_local = photo.created.astimezone(get_localzone())
-            except (ValueError, OSError):
-                created_local = photo.created
+                try:
+                    created_local = photo.created.astimezone(get_localzone())
+                except (ValueError, OSError):
+                    created_local = photo.created
 
-            if created_after and created_local < created_after:
-                continue
-            if created_before and created_local > created_before:
-                continue
-            if photo.is_screenshot and not include_screenshots:
-                continue
-            is_movie = photo.item_type == AssetItemType.MOVIE
-            if is_movie and not include_videos:
-                continue
-            if not is_movie and not include_photos:
-                continue
+                if created_after and created_local < created_after:
+                    continue
+                if created_before and created_local > created_before:
+                    continue
+                if photo.is_screenshot and not include_screenshots:
+                    continue
+                is_movie = photo.item_type == AssetItemType.MOVIE
+                if is_movie and not include_videos:
+                    continue
+                if not is_movie and not include_photos:
+                    continue
 
-            base_filename = filename_builder(photo)
-            if _matches_exclude(base_filename, exclude_patterns):
-                continue
+                base_filename = filename_builder(photo)
+                if _matches_exclude(base_filename, exclude_patterns):
+                    continue
 
-            try:
-                versions, filename_overrides = disambiguate_filenames(
-                    photo.versions_with_raw_policy(raw_policy),
-                    [size_enum],
-                    photo,
-                    lp_generator,
+                try:
+                    versions, filename_overrides = disambiguate_filenames(
+                        photo.versions_with_raw_policy(raw_policy),
+                        [size_enum],
+                        photo,
+                        lp_generator,
+                        base_filename,
+                    )
+                except KeyError:
+                    counts["skipped_unreadable_count"] += 1
+                    continue
+
+                date_rel = _format_relative_dir(folder_structure, created_local, album_name)
+                download_dir = os.path.normpath(os.path.join(target_dir, date_rel)) if date_rel else os.path.normpath(target_dir)
+
+                # Primary version resolution
+                chosen_size = size_enum
+                if chosen_size not in versions and chosen_size != AssetVersionSize.ORIGINAL:
+                    if AssetVersionSize.ORIGINAL in versions:
+                        chosen_size = AssetVersionSize.ORIGINAL
+                if chosen_size not in versions:
+                    counts["skipped_unreadable_count"] += 1
+                    continue
+
+                counts["total_assets"] += 1
+                if is_movie:
+                    counts["video_count"] += 1
+                else:
+                    counts["photo_count"] += 1
+                if photo.is_screenshot:
+                    counts["screenshot_count"] += 1
+
+                version = versions[chosen_size]
+                filename = calculate_version_filename(
                     base_filename,
+                    version,
+                    chosen_size,
+                    lp_generator,
+                    photo.item_type,
+                    filename_overrides.get(chosen_size),
                 )
-            except KeyError:
-                continue
+                full_path = local_download_path(filename, download_dir)
+                exists_on_disk, resolved_path = self._check_existing_local(
+                    full_path, version.size, created_local, set_exif, chosen_size == AssetVersionSize.ORIGINAL
+                )
+                rel_path = os.path.relpath(resolved_path, target_dir)
+                media_type = "video" if is_movie else "photo"
 
-            date_rel = _format_relative_dir(folder_structure, created_local, album_name)
-            download_dir = os.path.normpath(os.path.join(target_dir, date_rel)) if date_rel else os.path.normpath(target_dir)
-
-            # Primary version resolution
-            chosen_size = size_enum
-            if chosen_size not in versions and chosen_size != AssetVersionSize.ORIGINAL:
-                if AssetVersionSize.ORIGINAL in versions:
-                    chosen_size = AssetVersionSize.ORIGINAL
-            if chosen_size not in versions:
-                continue
-
-            counts["total_assets"] += 1
-            if is_movie:
-                counts["video_count"] += 1
-            else:
-                counts["photo_count"] += 1
-            if photo.is_screenshot:
-                counts["screenshot_count"] += 1
-
-            version = versions[chosen_size]
-            filename = calculate_version_filename(
-                base_filename,
-                version,
-                chosen_size,
-                lp_generator,
-                photo.item_type,
-                filename_overrides.get(chosen_size),
-            )
-            full_path = local_download_path(filename, download_dir)
-            exists_on_disk, resolved_path = self._check_existing_local(
-                full_path, version.size, created_local, set_exif, chosen_size == AssetVersionSize.ORIGINAL
-            )
-            rel_path = os.path.relpath(resolved_path, target_dir)
-            media_type = "video" if is_movie else "photo"
-
-            asset_all_present = exists_on_disk
-            if exists_on_disk:
-                counts["already_backed_up_count"] += 1
-                counts["already_backed_up_bytes"] += int(version.size or 0)
-                self.db.upsert_synced_item(
-                    {
-                        "account_id": acct["id"],
-                        "asset_id": photo.id,
+                asset_all_present = exists_on_disk
+                if exists_on_disk:
+                    counts["already_backed_up_count"] += 1
+                    counts["already_backed_up_bytes"] += int(version.size or 0)
+                    self.db.upsert_synced_item(
+                        {
+                            "account_id": acct["id"],
+                            "asset_id": photo.id,
+                            "version_key": chosen_size.value,
+                            "filename": os.path.basename(resolved_path),
+                            "rel_path": rel_path,
+                            "full_path": resolved_path,
+                            "target_root": target_dir,
+                            "size_bytes": int(version.size or 0),
+                            "checksum_b64": str(version.checksum or ""),
+                            "media_type": media_type,
+                            "is_screenshot": photo.is_screenshot,
+                            "is_live_photo": False,
+                            "album_name": album_name,
+                            "created_ts": created_local.timestamp(),
+                            "status": "downloaded",
+                        }
+                    )
+                else:
+                    counts["to_download_count"] += 1
+                    counts["to_download_bytes"] += int(version.size or 0)
+                    task = {
+                        "photo": photo,
+                        "version": version,
                         "version_key": chosen_size.value,
-                        "filename": os.path.basename(resolved_path),
+                        "size_enum": chosen_size,
+                        "asset_rank": lib_rank - 1,
+                        "source_album": source_album,
+                        "fetched_at": time.time(),
+                        "download_path": resolved_path,
                         "rel_path": rel_path,
-                        "full_path": resolved_path,
                         "target_root": target_dir,
-                        "size_bytes": int(version.size or 0),
-                        "checksum_b64": str(version.checksum or ""),
+                        "filename": os.path.basename(resolved_path),
+                        "created_local": created_local,
                         "media_type": media_type,
                         "is_screenshot": photo.is_screenshot,
                         "is_live_photo": False,
                         "album_name": album_name,
-                        "created_ts": created_local.timestamp(),
-                        "status": "downloaded",
                     }
-                )
-            else:
-                counts["to_download_count"] += 1
-                counts["to_download_bytes"] += int(version.size or 0)
-                task = {
-                    "photo": photo,
-                    "version": version,
-                    "version_key": chosen_size.value,
-                    "size_enum": chosen_size,
-                    "asset_rank": seen_count - 1,
-                    "fetched_at": time.time(),
-                    "download_path": resolved_path,
-                    "rel_path": rel_path,
-                    "target_root": target_dir,
-                    "filename": os.path.basename(resolved_path),
-                    "created_local": created_local,
-                    "media_type": media_type,
-                    "is_screenshot": photo.is_screenshot,
-                    "is_live_photo": False,
-                    "album_name": album_name,
-                }
-                tasks.append(task)
-                if len(preview_items) < limit_preview:
-                    preview_items.append(
-                        {
-                            "filename": task["filename"],
-                            "rel_path": rel_path,
-                            "size_bytes": int(version.size or 0),
-                            "media_type": media_type,
-                            "created_ts": created_local.timestamp(),
-                        }
-                    )
+                    tasks.append(task)
+                    if len(preview_items) < limit_preview:
+                        preview_items.append(
+                            {
+                                "filename": task["filename"],
+                                "rel_path": rel_path,
+                                "size_bytes": int(version.size or 0),
+                                "media_type": media_type,
+                                "created_ts": created_local.timestamp(),
+                            }
+                        )
 
-            # Live Photo MOV companion
-            if include_live:
-                raw_versions = photo.versions_with_raw_policy(raw_policy)
-                if lp_size_enum in raw_versions:
-                    counts["live_photo_count"] += 1
-                    lp_ver = raw_versions[lp_size_enum]
-                    lp_name = calculate_version_filename(
-                        base_filename, lp_ver, lp_size_enum, lp_generator, photo.item_type
-                    )
-                    if lp_size_enum != LivePhotoVersionSize.ORIGINAL:
-                        lp_name = add_suffix_to_filename(size_to_suffix(lp_size_enum), lp_name)
-                    lp_path = os.path.join(download_dir, lp_name)
-                    lp_exists, lp_resolved = self._check_existing_local(
-                        lp_path, lp_ver.size, created_local, False, False
-                    )
-                    lp_rel = os.path.relpath(lp_resolved, target_dir)
-                    if lp_exists:
-                        counts["already_backed_up_count"] += 1
-                        counts["already_backed_up_bytes"] += int(lp_ver.size or 0)
-                    else:
-                        asset_all_present = False
-                        counts["to_download_count"] += 1
-                        counts["to_download_bytes"] += int(lp_ver.size or 0)
-                        lp_task = {
-                            "photo": photo,
-                            "version": lp_ver,
-                            "version_key": f"live_{lp_size_enum.value}",
-                            "size_enum": lp_size_enum,
-                            "asset_rank": seen_count - 1,
-                            "fetched_at": time.time(),
-                            "download_path": lp_resolved,
-                            "rel_path": lp_rel,
-                            "target_root": target_dir,
-                            "filename": os.path.basename(lp_resolved),
-                            "created_local": created_local,
-                            "media_type": "live_video",
-                            "is_screenshot": False,
-                            "is_live_photo": True,
-                            "album_name": album_name,
-                        }
-                        tasks.append(lp_task)
-                        if len(preview_items) < limit_preview:
-                            preview_items.append(
-                                {
-                                    "filename": lp_task["filename"],
-                                    "rel_path": lp_rel,
-                                    "size_bytes": int(lp_ver.size or 0),
-                                    "media_type": "live_video",
-                                    "created_ts": created_local.timestamp(),
-                                }
-                            )
+                # Live Photo MOV companion
+                if include_live:
+                    raw_versions = photo.versions_with_raw_policy(raw_policy)
+                    if lp_size_enum in raw_versions:
+                        counts["live_photo_count"] += 1
+                        lp_ver = raw_versions[lp_size_enum]
+                        lp_name = calculate_version_filename(
+                            base_filename, lp_ver, lp_size_enum, lp_generator, photo.item_type
+                        )
+                        if lp_size_enum != LivePhotoVersionSize.ORIGINAL:
+                            lp_name = add_suffix_to_filename(size_to_suffix(lp_size_enum), lp_name)
+                        lp_path = os.path.join(download_dir, lp_name)
+                        lp_exists, lp_resolved = self._check_existing_local(
+                            lp_path, lp_ver.size, created_local, False, False
+                        )
+                        lp_rel = os.path.relpath(lp_resolved, target_dir)
+                        if lp_exists:
+                            counts["already_backed_up_count"] += 1
+                            counts["already_backed_up_bytes"] += int(lp_ver.size or 0)
+                        else:
+                            asset_all_present = False
+                            counts["to_download_count"] += 1
+                            counts["to_download_bytes"] += int(lp_ver.size or 0)
+                            lp_task = {
+                                "photo": photo,
+                                "version": lp_ver,
+                                "version_key": f"live_{lp_size_enum.value}",
+                                "size_enum": lp_size_enum,
+                                "asset_rank": lib_rank - 1,
+                                "source_album": source_album,
+                                "fetched_at": time.time(),
+                                "download_path": lp_resolved,
+                                "rel_path": lp_rel,
+                                "target_root": target_dir,
+                                "filename": os.path.basename(lp_resolved),
+                                "created_local": created_local,
+                                "media_type": "live_video",
+                                "is_screenshot": False,
+                                "is_live_photo": True,
+                                "album_name": album_name,
+                            }
+                            tasks.append(lp_task)
+                            if len(preview_items) < limit_preview:
+                                preview_items.append(
+                                    {
+                                        "filename": lp_task["filename"],
+                                        "rel_path": lp_rel,
+                                        "size_bytes": int(lp_ver.size or 0),
+                                        "media_type": "live_video",
+                                        "created_ts": created_local.timestamp(),
+                                    }
+                                )
 
-            if asset_all_present:
-                consecutive_existing += 1
-                if until_found > 0 and consecutive_existing >= until_found:
-                    self.telemetry.log("info", f"Incremental stop after {until_found} consecutive existing assets.")
-                    break
-            else:
-                consecutive_existing = 0
+                if asset_all_present:
+                    consecutive_existing += 1
+                    if until_found > 0 and consecutive_existing >= until_found:
+                        self.telemetry.log("info", f"Incremental stop after {until_found} consecutive existing assets.")
+                        break
+                else:
+                    consecutive_existing = 0
 
-            if seen_count % 50 == 0:
-                self.telemetry.phase_detail = f"Scanned {seen_count} iCloud items ({counts['to_download_count']} queued)..."
+                if seen_count % 50 == 0:
+                    self.telemetry.phase_detail = f"Scanned {seen_count} iCloud items ({counts['to_download_count']} queued)..."
 
         storage = inspect_storage_path(target_dir)
         drive_total = storage["total_bytes"]
@@ -867,6 +935,7 @@ class BackupEngine:
 
         summary = {
             **counts,
+            "libraries_breakdown": libraries_breakdown,
             "target_dir": target_dir,
             "volume_name": storage["volume_name"],
             "drive_total_bytes": drive_total,
@@ -883,7 +952,7 @@ class BackupEngine:
             "icloud": icloud,
             "settings": settings,
             "raw_policy": raw_policy,
-            "source_album": source_album,
+            "source_album": lib_sources[0][2] if lib_sources else None,
             "storage": storage,
             "summary": summary,
             "tasks": tasks,
@@ -1218,29 +1287,35 @@ class BackupEngine:
         window_size: int = 120,
     ) -> int:
         """Re-query CloudKit around the current asset rank to obtain fresh non-expired download URLs."""
-        if not source_album or not tasks or start_idx >= len(tasks):
+        if not tasks or start_idx >= len(tasks):
+            return 0
+        target_album = tasks[start_idx].get("source_album") or source_album
+        if not target_album:
             return 0
         target_rank = int(tasks[start_idx].get("asset_rank", 0))
-        window_tasks = tasks[start_idx : start_idx + window_size]
+        window_tasks = [
+            t for t in tasks[start_idx : start_idx + window_size]
+            if (t.get("source_album") or source_album) is target_album
+        ]
         by_asset_id: Dict[str, List[Dict[str, Any]]] = {}
         for t in window_tasks:
             by_asset_id.setdefault(t["photo"].id, []).append(t)
 
-        if hasattr(source_album, "service_endpoint") and hasattr(source_album, "list_type"):
+        if hasattr(target_album, "service_endpoint") and hasattr(target_album, "list_type"):
             query_album: Any = PhotoAlbum(
-                source_album.params,
-                source_album.session,
-                source_album.service_endpoint,
-                source_album.name,
-                source_album.list_type,
-                source_album.obj_type,
-                query_filter=source_album.query_filter,
-                page_size=getattr(source_album, "page_size", 100),
-                zone_id=getattr(source_album, "_zone_id", None),
+                target_album.params,
+                target_album.session,
+                target_album.service_endpoint,
+                target_album.name,
+                target_album.list_type,
+                target_album.obj_type,
+                query_filter=target_album.query_filter,
+                page_size=getattr(target_album, "page_size", 100),
+                zone_id=getattr(target_album, "_zone_id", None),
             )
             query_album.offset = max(0, target_rank - 10)
         else:
-            query_album = source_album
+            query_album = target_album
 
         refreshed = 0
         now = time.time()

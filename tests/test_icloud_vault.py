@@ -497,6 +497,35 @@ class ICloudVaultTests(unittest.TestCase):
         finally:
             t.stop_sampler()
 
+    def test_all_libraries_scans_private_and_shared(self) -> None:
+        t = TelemetryTracker()
+        t.start_sampler()
+        engine = BackupEngine(self.db, t)
+        acct = self.db.upsert_account("shared@icloud.com", label="SharedTest")
+        png_bytes = _make_tiny_png(self.tmp_path / "shared_sample.png")
+        dt = datetime.datetime(2025, 6, 1, 10, 0, tzinfo=datetime.timezone.utc)
+
+        priv_asset = _FakePhotoAsset("priv-1", "IMG_PRIV.JPG", png_bytes, dt, AssetItemType.IMAGE)
+        shared_asset = _FakePhotoAsset("sh-1", "IMG_SHARED.JPG", png_bytes, dt, AssetItemType.IMAGE)
+        fake_icloud = _FakePyiCloudService([priv_asset])
+        fake_icloud.photos.shared_libraries = {"SharedSync-ABC": _FakeLibrary([shared_asset])}
+
+        try:
+            with patch.object(engine, "_ensure_icloud_session", return_value=(acct, fake_icloud)):
+                libs_info = engine.list_libraries_and_albums(acct["id"])
+                self.assertEqual(len(libs_info["libraries"]), 2)
+
+                engine.start_dry_run(acct["id"])
+                while engine.is_busy():
+                    time.sleep(0.05)
+
+                snap = t.snapshot()
+                pf = snap["preflight_summary"]
+                self.assertEqual(pf["total_assets"], 2)
+                self.assertEqual(len(pf["libraries_breakdown"]), 2)
+        finally:
+            t.stop_sampler()
+
     def test_app_bundle_validity(self) -> None:
         app_bundle = ROOT_DIR / "iCloud Vault.app"
         plist_path = app_bundle / "Contents" / "Info.plist"
@@ -509,7 +538,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.2.1")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.2.2")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
         cs = subprocess.run(
             ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],

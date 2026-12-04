@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.2 (2026-12-04)
+- Added **All Libraries (Personal + Shared)** (`__ALL__`) scope and set it as default so Shared Photo Library items are included alongside `PrimarySync` (resolving 30k vs 50k+ discrepancy when Shared Library is active).
+- Added per-library item counts in `list_libraries_and_albums`, per-library breakdown logging during scans, and automatic warning when `PrimarySync` is selected while a Shared Library has additional items.
+
 ## v1.2.1 (2026-12-04)
 - Fixed `Gone (410)` batch failures during long backups: Apple CloudKit `downloadURL` tokens expire after ~15 minutes. Added proactive 10-minute batch URL refresh (`_refresh_upcoming_urls`) and automatic reactive refresh on HTTP `410 Gone` without 12s wasted retry sleeps.
 
