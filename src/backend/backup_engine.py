@@ -1965,12 +1965,12 @@ class BackupEngine:
             )
             self.telemetry.log("info", detail)
             if not self._cancel_event.is_set() and os.environ.get("ICLOUD_VAULT_NO_NOTIFY") != "1":
-                send_macos_notification("iCloud Vault", detail)
+                send_macos_notification("iCloud Downloader", detail)
         except Exception as exc:
             self.telemetry.log("error", f"Backup failed: {exc}")
             self.telemetry.set_state("error", "Backup failed", str(exc))
             if os.environ.get("ICLOUD_VAULT_NO_NOTIFY") != "1":
-                send_macos_notification("iCloud Vault Backup Failed", str(exc)[:140])
+                send_macos_notification("iCloud Downloader Backup Failed", str(exc)[:140])
             if run_id is not None:
                 snap = self.telemetry.snapshot()
                 self.db.finish_run(

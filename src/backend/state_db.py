@@ -53,6 +53,18 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "preflight": True,
         "activity_log": True,
     },
+    "dashboard_order": {
+        "home": [
+            "control_bar",
+            "progress",
+            "current_file",
+            "kpis",
+            "speed_chart",
+            "preflight",
+            "activity_log",
+        ],
+        "kpis": ["net_speed", "disk_speed", "drive_usage", "backup_time"],
+    },
     "theme": "auto",
     "automation_enabled": False,
     "automation_on_mount": False,

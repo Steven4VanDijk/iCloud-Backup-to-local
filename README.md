@@ -1,6 +1,6 @@
-# iCloud Vault
+# iCloud Downloader
 
-**iCloud Vault** is a native macOS `.app` (`v1.5.0`) for backing up photos and videos directly from iCloud to internal or external storage drives, featuring real-time throughput telemetry, auto-tuned streaming multi-stream downloads, integrity verification, an in-app gallery, and `LaunchAgent` automation.
+**iCloud Downloader** is a native macOS `.app` (`v1.6.0`) for backing up photos and videos directly from iCloud to internal or external storage drives, featuring real-time throughput telemetry, auto-tuned streaming multi-stream downloads, a customizable drag-and-drop **Home** dashboard, integrity verification, an in-app gallery, and `LaunchAgent` automation.
 
 ## Features
 
@@ -37,7 +37,7 @@
 
 ## Quick Start
 
-1. Double-click `iCloud Vault.app` (or drag it to `/Applications` first).
+1. Double-click `iCloud Downloader.app` (or drag it to `/Applications` first).
 2. Click **Not Signed In · Sign In** (top-right or bottom-left) and sign in with your **Profile Name**, **Email**, and **Password** (enter the 6-digit 2FA code when prompted).
 3. Choose your internal or external drive in **Drives & Storage** (or **Choose Storage…**).
 4. Click **Pre-Flight Scan** to preview counts and free space, or click **Start Backup** directly to begin streaming downloads immediately.
@@ -45,7 +45,7 @@
 ## Building & Testing
 
 ```zsh
-# Rebuild iCloud Vault.app
+# Rebuild iCloud Downloader.app
 ./build_app.sh
 
 # Run automated unit and integration tests
@@ -54,7 +54,7 @@
 
 ## Project Structure
 
-- `build_app.sh` — Packages `iCloud Vault.app` via `osacompile -l JavaScript -s`, generates `AppIcon.icns`, updates `Info.plist`, and ad-hoc signs with `codesign`.
+- `build_app.sh` — Packages `iCloud Downloader.app` via `osacompile -l JavaScript -s`, generates `AppIcon.icns`, updates `Info.plist`, and ad-hoc signs with `codesign`.
 - `src/backend/` — Flask/Waitress API server (`server.py`), backup engine (`backup_engine.py`), AES-256-GCM vault (`crypto_vault.py`), SQLite store (`state_db.py`), storage & benchmark (`storage.py`), telemetry (`telemetry.py`), gallery/audit/cleaner (`gallery_and_cleaner.py`), and `LaunchAgent` scheduler (`scheduler.py`, `cli_autorun.py`).
 - `src/native/` — Stay-open Cocoa + `WKWebView` macOS shell (`app_window.js`) and `.icns` generator (`make_icon.py`).
 - `src/ui/` — Frontend SPA (`index.html`, `styles.css`, `app.js`).

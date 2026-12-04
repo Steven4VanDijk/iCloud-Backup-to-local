@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.6.0 (2026-12-04)
+- **Renamed App to iCloud Downloader + Apple System App Icon**: Renamed the macOS bundle (`iCloud Downloader.app`), window title, sidebar header, notifications, and metadata to **iCloud Downloader**, and crafted a crisp Apple-system-vibe gradient cloud + downward transfer glyph icon in `make_icon.py` and the sidebar SVG.
+- **Redesigned Home Dashboard**:
+  - Renamed **Live Backup Telemetry** → **Home** and left sidebar **Live Backup** → **Home** with a clean Home vector icon.
+  - Removed the header downloading status line and moved **Current File Transferring** directly below the **Progress Ring Summary**, displaying `Downloading (xxxx/yyyyy)` cleanly inside it.
+  - Added **Edit / Drag-and-Drop / Done** layout reordering (`#btnEditLayout`, persisted via `dashboard_order`) for both top-level Home blocks and individual KPI telemetry cards.
+
 ## v1.5.0 (2026-12-04)
 - **Unblocked Fast CloudKit Metadata Scan + Honest Exact Totals**: Decoupled `_run_streaming_backup`'s CloudKit scanner from slow external USB disk writes (`all_tasks` + batch `410 Gone` refresh every 160 items) so scanning finishes as fast as CloudKit allows instead of staying blocked for hours behind downloads.
 - **No More Fake Guesses During Scan**: While `streaming_scan_active` is `true`, the UI displays real scan progress (`SCANNING` ring %, `scanned / library_total` count, `+ (scanning…)` on bytes) and `scan_eta_seconds` (`Exact ETA in ~Xs`). The instant scanning finishes, **Complete %**, **Total Data Size**, and **Estimated Left** switch to 100% exact figures counting down 1 second at a time.

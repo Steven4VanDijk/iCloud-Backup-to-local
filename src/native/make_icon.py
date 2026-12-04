@@ -1,10 +1,8 @@
-"""Generate a crisp macOS .icns application icon for iCloud Vault with zero external deps."""
+"""Generate a sleek Apple-system-vibe macOS .icns icon for iCloud Downloader."""
 
 from __future__ import annotations
 
 import math
-import os
-import shutil
 import struct
 import subprocess
 import sys
@@ -49,6 +47,31 @@ def _sd_circle(px: float, py: float, cx: float, cy: float, r: float) -> float:
     return math.hypot(px - cx, py - cy) - r
 
 
+def _sd_segment(px: float, py: float, ax: float, ay: float, bx: float, by: float, r: float) -> float:
+    pax, pay = px - ax, py - ay
+    bax, bay = bx - ax, by - ay
+    denom = bax * bax + bay * bay
+    h = _clamp((pax * bax + pay * bay) / denom) if denom > 0 else 0.0
+    return math.hypot(pax - bax * h, pay - bay * h) - r
+
+
+def _sd_cloud(nx: float, ny: float) -> float:
+    c1 = _sd_circle(nx, ny, -0.05, -0.14, 0.27)
+    c2 = _sd_circle(nx, ny, -0.29, 0.03, 0.19)
+    c3 = _sd_circle(nx, ny, 0.25, 0.02, 0.21)
+    c4 = _sd_rounded_box(nx - 0.01, ny - 0.10, 0.43, 0.13, 0.12)
+    return min(c1, c2, c3, c4)
+
+
+def _sd_download_glyph(nx: float, ny: float) -> float:
+    # Crisp SF-Symbols-inspired rounded arrow shaft + chevron + base tray
+    shaft = _sd_segment(nx, ny, 0.0, -0.02, 0.0, 0.34, 0.042)
+    left_arm = _sd_segment(nx, ny, -0.15, 0.20, 0.0, 0.36, 0.040)
+    right_arm = _sd_segment(nx, ny, 0.15, 0.20, 0.0, 0.36, 0.040)
+    tray_base = _sd_segment(nx, ny, -0.22, 0.49, 0.22, 0.49, 0.034)
+    return min(shaft, left_arm, right_arm, tray_base)
+
+
 def render_icon_png(out_png: Path, size: int = 512) -> None:
     buf = bytearray(size * size * 4)
     inv = 2.0 / size
@@ -58,72 +81,72 @@ def render_icon_png(out_png: Path, size: int = 512) -> None:
         for x in range(size):
             nx = x * inv - 1.0
 
-            # Outer macOS rounded-square squircle silhouette
+            # Outer macOS continuous-style squircle silhouette
             d_box = _sd_rounded_box(nx, ny, 0.86, 0.86, 0.24)
-            alpha_box = 1.0 - _smoothstep(-0.01, 0.01, d_box)
+            alpha_box = 1.0 - _smoothstep(-0.008, 0.008, d_box)
             if alpha_box <= 0.001:
                 continue
 
-            # Deep ocean-to-cobalt-to-sky gradient background
-            g_t = _clamp((nx + ny + 1.6) / 3.2)
-            bg_r = 14 + g_t * 22
-            bg_g = 62 + g_t * 95
-            bg_b = 158 + g_t * 88
+            # Apple system Azure -> SF Blue -> Deep Sapphire vertical + diagonal sheen gradient
+            vt = _clamp((ny + 0.86) / 1.72)
+            bg_r = 76.0 * (1.0 - vt) + 4.0 * vt
+            bg_g = 186.0 * (1.0 - vt) + 84.0 * vt
+            bg_b = 255.0 * (1.0 - vt) + 228.0 * vt
 
-            # Subtle radial glow behind cloud
-            glow = math.exp(-((nx * nx + (ny + 0.08) ** 2) * 3.2))
-            bg_r = min(255.0, bg_r + glow * 45)
-            bg_g = min(255.0, bg_g + glow * 75)
-            bg_b = min(255.0, bg_b + glow * 55)
+            # Soft top-center ambient sky highlight
+            top_glow = math.exp(-((nx * nx) * 2.2 + ((ny + 0.55) ** 2) * 3.0))
+            bg_r = min(255.0, bg_r + top_glow * 42.0)
+            bg_g = min(255.0, bg_g + top_glow * 36.0)
+            bg_b = min(255.0, bg_b + top_glow * 12.0)
 
-            # Inner subtle rim highlight
-            rim = _smoothstep(-0.04, -0.005, d_box) * (1.0 - _smoothstep(-0.005, 0.008, d_box))
-            bg_r = min(255.0, bg_r + rim * 55)
-            bg_g = min(255.0, bg_g + rim * 75)
-            bg_b = min(255.0, bg_b + rim * 95)
+            # Subtle inner specular rim highlight
+            rim = _smoothstep(-0.032, -0.006, d_box) * (1.0 - _smoothstep(-0.006, 0.006, d_box))
+            top_weight = _clamp(1.1 - (ny + 0.86) * 0.55)
+            rim *= 0.45 + 0.55 * top_weight
+            bg_r = min(255.0, bg_r + rim * 70.0)
+            bg_g = min(255.0, bg_g + rim * 70.0)
+            bg_b = min(255.0, bg_b + rim * 70.0)
 
-            # Cloud silhouette (union of 3 lobes + rounded base)
-            c1 = _sd_circle(nx, ny, -0.04, -0.14, 0.28)
-            c2 = _sd_circle(nx, ny, -0.28, 0.01, 0.20)
-            c3 = _sd_circle(nx, ny, 0.24, 0.00, 0.22)
-            c4 = _sd_rounded_box(nx - 0.01, ny - 0.08, 0.43, 0.14, 0.12)
-            d_cloud = min(c1, c2, c3, c4)
-            cloud_cov = 1.0 - _smoothstep(-0.012, 0.012, d_cloud)
+            # Soft cloud drop shadow
+            d_shadow = _sd_cloud(nx, ny - 0.045)
+            shadow_cov = (1.0 - _smoothstep(-0.06, 0.08, d_shadow)) * 0.22
+            r = bg_r * (1.0 - shadow_cov) + 4.0 * shadow_cov
+            g = bg_g * (1.0 - shadow_cov) + 24.0 * shadow_cov
+            b = bg_b * (1.0 - shadow_cov) + 78.0 * shadow_cov
 
-            # White cloud with soft bottom shading
-            cloud_shade = _clamp((ny + 0.35) / 0.65)
-            cl_r = 252 - cloud_shade * 18
-            cl_g = 254 - cloud_shade * 10
-            cl_b = 255
+            # Translucent Apple white cloud
+            d_cloud = _sd_cloud(nx, ny)
+            cloud_cov = 1.0 - _smoothstep(-0.010, 0.010, d_cloud)
+            cloud_grad = _clamp((ny + 0.36) / 0.62)
+            cl_r = 255.0 - cloud_grad * 14.0
+            cl_g = 255.0 - cloud_grad * 8.0
+            cl_b = 255.0
 
-            r = bg_r * (1.0 - cloud_cov) + cl_r * cloud_cov
-            g = bg_g * (1.0 - cloud_cov) + cl_g * cloud_cov
-            b = bg_b * (1.0 - cloud_cov) + cl_b * cloud_cov
+            r = r * (1.0 - cloud_cov) + cl_r * cloud_cov
+            g = g * (1.0 - cloud_cov) + cl_g * cloud_cov
+            b = b * (1.0 - cloud_cov) + cl_b * cloud_cov
 
-            # Emerald/Teal Vault Backup Down-Arrow Badge at bottom-right / bottom-center
-            badge_d = _sd_circle(nx, ny, 0.0, 0.34, 0.23)
-            badge_cov = 1.0 - _smoothstep(-0.012, 0.012, badge_d)
-            if badge_cov > 0.001:
-                bt = _clamp((ny - 0.11) / 0.46)
-                bd_r = 16 + bt * 10
-                bd_g = 198 - bt * 38
-                bd_b = 148 - bt * 20
+            # Subtle frosted pill cradling the downward glyph
+            d_pill = _sd_circle(nx, ny, 0.0, 0.24, 0.29)
+            pill_cov = (1.0 - _smoothstep(-0.014, 0.014, d_pill)) * 0.18
+            # Clean crisp white downward arrow + tray glyph
+            d_glyph_shadow = _sd_download_glyph(nx, ny - 0.025)
+            g_shad_cov = (1.0 - _smoothstep(-0.03, 0.05, d_glyph_shadow)) * 0.22
+            r = r * (1.0 - g_shad_cov) + 4.0 * g_shad_cov
+            g = g * (1.0 - g_shad_cov) + 28.0 * g_shad_cov
+            b = b * (1.0 - g_shad_cov) + 90.0 * g_shad_cov
 
-                # Crisp white arrow inside badge
-                shaft = _sd_rounded_box(nx, ny - 0.31, 0.042, 0.10, 0.02)
-                # Triangle arrowhead pointing down (apex at y=0.45, base at y=0.34)
-                ay = ny - 0.34
-                half_w = max(0.0, (0.11 - ay) * 0.95)
-                head_d = max(abs(nx) - half_w, ay - 0.11, -ay) if 0.0 <= ay <= 0.11 else 0.1
-                arrow_cov = 1.0 - _smoothstep(-0.01, 0.01, min(shaft, head_d))
+            d_glyph = _sd_download_glyph(nx, ny)
+            glyph_cov = 1.0 - _smoothstep(-0.008, 0.008, d_glyph)
+            # Over white cloud, tint download stem royal Apple blue; below cloud, bright white!
+            stem_is_on_cloud = cloud_cov
+            gl_r = 255.0 * (1.0 - stem_is_on_cloud) + 8.0 * stem_is_on_cloud
+            gl_g = 255.0 * (1.0 - stem_is_on_cloud) + 104.0 * stem_is_on_cloud
+            gl_b = 255.0 * (1.0 - stem_is_on_cloud) + 236.0 * stem_is_on_cloud
 
-                ar_r = bd_r * (1.0 - arrow_cov) + 255.0 * arrow_cov
-                ar_g = bd_g * (1.0 - arrow_cov) + 255.0 * arrow_cov
-                ar_b = bd_b * (1.0 - arrow_cov) + 255.0 * arrow_cov
-
-                r = r * (1.0 - badge_cov) + ar_r * badge_cov
-                g = g * (1.0 - badge_cov) + ar_g * badge_cov
-                b = b * (1.0 - badge_cov) + ar_b * badge_cov
+            r = r * (1.0 - glyph_cov) + gl_r * glyph_cov
+            g = g * (1.0 - glyph_cov) + gl_g * glyph_cov
+            b = b * (1.0 - glyph_cov) + gl_b * glyph_cov
 
             idx = (y * size + x) * 4
             buf[idx] = int(_clamp(r / 255.0) * 255)

@@ -63,14 +63,38 @@
       panel.classList.toggle("hidden", w[key] === false);
     });
     const anyKpi = ["net_speed", "disk_speed", "drive_usage", "backup_time"].some((k) => w[k] !== false);
-    $("kpiGridWrap").classList.toggle("hidden", !anyKpi);
-    $("heroGridWrap").classList.toggle("hidden", w.progress === false && !anyKpi);
-    $("heroGridWrap").classList.toggle("single-col", w.progress === false || !anyKpi);
+    if ($("kpiGridWrap")) $("kpiGridWrap").classList.toggle("hidden", !anyKpi);
+  }
 
-    const hasChart = w.speed_chart !== false;
-    const hasCur = w.current_file !== false;
-    $("chartRowWrap").classList.toggle("hidden", !hasChart && !hasCur);
-    $("chartRowWrap").classList.toggle("single-col", hasChart !== hasCur);
+  function applyDashboardOrder(order) {
+    const o = order || {};
+    const homeFlow = $("homeFlow");
+    if (homeFlow && Array.isArray(o.home)) {
+      o.home.forEach((id) => {
+        const el = homeFlow.querySelector(`:scope > [data-home-id="${CSS.escape(id)}"]`);
+        if (el) homeFlow.appendChild(el);
+      });
+    }
+    const kpiWrap = $("kpiGridWrap");
+    if (kpiWrap && Array.isArray(o.kpis)) {
+      o.kpis.forEach((id) => {
+        const el = kpiWrap.querySelector(`:scope > [data-kpi-id="${CSS.escape(id)}"]`);
+        if (el) kpiWrap.appendChild(el);
+      });
+    }
+  }
+
+  function readDashboardOrder() {
+    const homeFlow = $("homeFlow");
+    const kpiWrap = $("kpiGridWrap");
+    return {
+      home: homeFlow
+        ? Array.from(homeFlow.querySelectorAll(":scope > [data-home-id]")).map((el) => el.dataset.homeId)
+        : [],
+      kpis: kpiWrap
+        ? Array.from(kpiWrap.querySelectorAll(":scope > [data-kpi-id]")).map((el) => el.dataset.kpiId)
+        : [],
+    };
   }
   const esc = (s) =>
     String(s ?? "")
@@ -240,7 +264,6 @@
     $("sidebarPctText").textContent = `${pct.toFixed(0)}%`;
     $("sidebarDot").className = `dot ${st}`;
 
-    $("phaseDetailText").textContent = t.phase_detail || "Ready";
     $("sleepGuardText").textContent = state.settings.prevent_sleep ? "Sleep Guard On" : "Sleep Guard Off";
 
     const busy = ["scanning", "running", "paused", "authenticating"].includes(st);
@@ -307,6 +330,15 @@
     // Current file
     $("curFileBadge").textContent = (t.current_file_type || st).toUpperCase();
     $("curFileName").textContent = t.current_file || "Waiting for transfer…";
+    if ($("curFilePhaseLine")) {
+      const rawPhase = String(t.phase_detail || "").trim();
+      const colonIdx = rawPhase.indexOf(": ");
+      const phaseSummary =
+        colonIdx > 0 && (rawPhase.startsWith("Downloading (") || rawPhase.startsWith("Streaming ("))
+          ? rawPhase.slice(0, colonIdx)
+          : rawPhase || (st === "idle" ? "Ready" : st);
+      $("curFilePhaseLine").textContent = phaseSummary;
+    }
     const fpct = Number(t.current_file_percent || 0);
     $("curFileBar").style.width = `${fpct}%`;
     $("curFileBytes").textContent = `${fmtBytes(t.current_file_bytes)} / ${fmtBytes(t.current_file_total)}`;
@@ -645,6 +677,7 @@
     applyTheme(s.theme || "auto");
     applySidebarCollapsed(s.sidebar_collapsed);
     applyDashboardWidgets(s.dashboard_widgets);
+    applyDashboardOrder(s.dashboard_order);
   }
 
   function updateFolderPreview() {
@@ -791,6 +824,83 @@
     });
     $("btnCloseCustomize").addEventListener("click", () => {
       $("dashCustomizePanel").classList.add("hidden");
+    });
+
+    // Home page Edit / Drag-and-Drop / Done rearrangement
+    let editingHomeLayout = false;
+    let draggedEl = null;
+    let draggedContainer = null;
+
+    function setupDragContainer(container, selector) {
+      if (!container) return;
+      container.addEventListener("dragstart", (e) => {
+        if (!editingHomeLayout) return;
+        const item = e.target.closest(selector);
+        if (!item || item.parentElement !== container) return;
+        draggedEl = item;
+        draggedContainer = container;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", item.dataset.homeId || item.dataset.kpiId || "");
+        e.stopPropagation();
+      });
+      container.addEventListener("dragover", (e) => {
+        if (!editingHomeLayout || !draggedEl || draggedContainer !== container) return;
+        const target = e.target.closest(selector);
+        if (!target || target === draggedEl || target.parentElement !== container) return;
+        e.preventDefault();
+        container.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
+        target.classList.add("drag-over");
+      });
+      container.addEventListener("dragleave", (e) => {
+        const target = e.target.closest(selector);
+        if (target) target.classList.remove("drag-over");
+      });
+      container.addEventListener("drop", (e) => {
+        if (!editingHomeLayout || !draggedEl || draggedContainer !== container) return;
+        const target = e.target.closest(selector);
+        container.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
+        if (!target || target === draggedEl || target.parentElement !== container) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const children = Array.from(container.children);
+        const dragIdx = children.indexOf(draggedEl);
+        const dropIdx = children.indexOf(target);
+        if (dragIdx < dropIdx) {
+          container.insertBefore(draggedEl, target.nextSibling);
+        } else {
+          container.insertBefore(draggedEl, target);
+        }
+      });
+      container.addEventListener("dragend", () => {
+        container.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
+        draggedEl = null;
+        draggedContainer = null;
+      });
+    }
+
+    setupDragContainer($("homeFlow"), "[data-home-id]");
+    setupDragContainer($("kpiGridWrap"), "[data-kpi-id]");
+
+    $("btnEditLayout").addEventListener("click", async () => {
+      editingHomeLayout = !editingHomeLayout;
+      const dash = $("tab-dashboard");
+      dash.classList.toggle("editing-layout", editingHomeLayout);
+      document.querySelectorAll("#homeFlow > [data-home-id], #kpiGridWrap > [data-kpi-id]").forEach((el) => {
+        el.draggable = editingHomeLayout;
+      });
+      const btn = $("btnEditLayout");
+      const label = btn.querySelector("span");
+      btn.classList.toggle("primary", editingHomeLayout);
+      btn.classList.toggle("secondary", !editingHomeLayout);
+      if (label) label.textContent = editingHomeLayout ? "Done" : "Edit";
+      if (!editingHomeLayout) {
+        const nextOrder = readDashboardOrder();
+        const res = await api("/api/settings", { method: "POST", body: { dashboard_order: nextOrder } });
+        state.settings = res.settings;
+        showToast("Home layout saved.");
+      } else {
+        showToast("Drag cards to rearrange, then click Done.");
+      }
     });
 
     document.querySelectorAll("[data-widget]").forEach((cb) => {

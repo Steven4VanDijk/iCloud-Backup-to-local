@@ -216,8 +216,25 @@ html, body {
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 10px 16px;
 }
-.hero-grid.single-col, .two-col-wide.single-col {
-  grid-template-columns: 1fr;
+.home-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.home-flow > .card,
+.home-flow > .kpi-grid {
+  margin-top: 0 !important;
+}
+.mt-xs { margin-top: 4px; }
+.editing-layout .home-widget[draggable="true"],
+.editing-layout .kpi-card[draggable="true"] {
+  outline: 1.5px dashed var(--accent);
+  outline-offset: -1px;
+  cursor: grab;
+}
+.editing-layout .drag-over {
+  box-shadow: 0 0 0 2px var(--accent), var(--shadow);
+  transform: translateY(-1px);
 }
 
 .tab-panel { display: none; max-width: 1240px; margin: 0 auto; }
@@ -328,7 +345,7 @@ html, body {
 
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 14px;
 }
 .kpi-card { display: flex; flex-direction: column; justify-content: space-between; min-height: 118px; margin-top: 0 !important; }

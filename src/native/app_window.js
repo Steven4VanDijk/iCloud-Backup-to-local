@@ -157,7 +157,7 @@ function startBackendServer() {
     stopBackend();
     showErrorAlert(
       "Backend Startup Timed Out",
-      "The local iCloud Vault server failed to start. Check " + logPath + " for details."
+      "The local iCloud Downloader server failed to start. Check " + logPath + " for details."
     );
     return null;
   }
@@ -384,7 +384,7 @@ function openMainWindow() {
     $.NSBackingStoreBuffered,
     false
   );
-  mainWindow.title = "iCloud Vault — Photos & Videos Backup";
+  mainWindow.title = "iCloud Downloader";
   mainWindow.minSize = $.NSMakeSize(480, 480);
   mainWindow.titlebarAppearsTransparent = true;
   mainWindow.setFrameAutosaveName("ICloudVaultMainWindow");

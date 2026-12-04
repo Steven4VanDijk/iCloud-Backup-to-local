@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_PATH="$ROOT_DIR/iCloud Vault.app"
+APP_PATH="$ROOT_DIR/iCloud Downloader.app"
 CONTENTS="$APP_PATH/Contents"
 RES_DIR="$CONTENTS/Resources"
 PY_BIN="/opt/homebrew/opt/icloudpd/libexec/bin/python"
@@ -12,7 +12,7 @@ if [[ ! -x "$PY_BIN" ]]; then
   exit 1
 fi
 
-rm -rf "$APP_PATH"
+rm -rf "$APP_PATH" "$ROOT_DIR/iCloud Vault.app"
 
 # Compile a genuine Mach-O stay-open macOS Cocoa applet bundle
 /usr/bin/osacompile -l JavaScript -s -o "$APP_PATH" "$ROOT_DIR/src/native/app_window.js"
@@ -39,9 +39,9 @@ from pathlib import Path
 plist_path = Path(sys.argv[1])
 version_str = sys.argv[2]
 data = plistlib.loads(plist_path.read_bytes())
-data["CFBundleIdentifier"] = "com.local.icloudvault"
-data["CFBundleName"] = "iCloud Vault"
-data["CFBundleDisplayName"] = "iCloud Vault"
+data["CFBundleIdentifier"] = "com.local.iclouddownloader"
+data["CFBundleName"] = "iCloud Downloader"
+data["CFBundleDisplayName"] = "iCloud Downloader"
 data["CFBundleIconFile"] = "AppIcon"
 data["CFBundleShortVersionString"] = version_str
 data["CFBundleVersion"] = "2"

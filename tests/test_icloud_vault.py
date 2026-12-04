@@ -796,7 +796,7 @@ class ICloudVaultTests(unittest.TestCase):
             t.stop_sampler()
 
     def test_app_bundle_validity(self) -> None:
-        app_bundle = ROOT_DIR / "iCloud Vault.app"
+        app_bundle = ROOT_DIR / "iCloud Downloader.app"
         plist_path = app_bundle / "Contents" / "Info.plist"
         exe_path = app_bundle / "Contents" / "MacOS" / "applet"
         icns_path = app_bundle / "Contents" / "Resources" / "AppIcon.icns"
@@ -806,11 +806,16 @@ class ICloudVaultTests(unittest.TestCase):
         self.assertTrue(icns_path.is_file() and icns_path.stat().st_size > 1000)
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
-        self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.5.0")
+        self.assertEqual(plist_data["CFBundleName"], "iCloud Downloader")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.6.0")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
 
-        # Verify Apple HIG native window/menu features & UI accessibility rules
+        # Verify Apple HIG native window/menu features, Home redesign, & UI accessibility rules
+        html = (SRC_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("<h1>Home</h1>", html)
+        self.assertIn("btnEditLayout", html)
+        self.assertIn("curFilePhaseLine", html)
+        self.assertIn("Current File Transferring", html)
         native_js = (SRC_DIR / "native" / "app_window.js").read_text(encoding="utf-8")
         self.assertIn("setFrameAutosaveName", native_js)
         self.assertIn("openSettingsTab:", native_js)

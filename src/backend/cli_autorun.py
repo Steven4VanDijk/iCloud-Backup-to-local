@@ -62,8 +62,8 @@ def main() -> int:
         )
         if not auth.get("authenticated"):
             send_macos_notification(
-                "iCloud Vault Backup Needs Sign-In",
-                f"Open iCloud Vault to renew 2FA for {acct['apple_id']}.",
+                "iCloud Downloader Backup Needs Sign-In",
+                f"Open iCloud Downloader to renew 2FA for {acct['apple_id']}.",
             )
             print(f"[AutoBackup] Auth/2FA required: {auth.get('error', '2FA needed')}")
             return 2
@@ -75,14 +75,14 @@ def main() -> int:
         snap = telemetry.snapshot()
         if snap["state"] == "completed":
             send_macos_notification(
-                "iCloud Vault Backup Complete",
+                "iCloud Downloader Complete",
                 f"Saved {snap['downloaded_items']} new items ({snap['skipped_items']} skipped) to {storage['volume_name']}.",
             )
             return 0
         else:
             send_macos_notification(
-                "iCloud Vault Backup Issue",
-                snap.get("error_message") or snap.get("phase_detail") or "Check logs in iCloud Vault.",
+                "iCloud Downloader Backup Issue",
+                snap.get("error_message") or snap.get("phase_detail") or "Check logs in iCloud Downloader.",
             )
             return 1
     finally:
