@@ -27,7 +27,7 @@
             </svg>
           </div>
           <div>
-            <div class="brand-name">iCloud Vault <span class="muted small">v1.4.0</span></div>
+            <div class="brand-name">iCloud Vault <span class="muted small">v1.4.1</span></div>
             <div class="brand-sub">macOS Photo &amp; Video Backup</div>
           </div>
         </div>
@@ -180,7 +180,7 @@
             <label class="check-row"><input type="checkbox" data-widget="preflight" checked /><span>Pre-Flight Summary Card</span></label>
             <label class="check-row"><input type="checkbox" data-widget="activity_log" checked /><span>Live Activity Log</span></label>
           </div>
-          <div class="form-row mt-md">
+          <div class="form-row mt-md" style="align-items:flex-end; flex-wrap:wrap; gap:12px;">
             <label style="min-width:220px">Parallel Download Streams
               <select id="dashConcurrencySel" class="input">
                 <option value="1">1 Stream (Sequential)</option>
@@ -191,6 +191,9 @@
                 <option value="12">12 Parallel Streams (Maximum)</option>
               </select>
             </label>
+            <label class="check-row" style="margin-bottom:6px;"><input type="checkbox" id="dashAutoTuneChk" checked /><span>Auto-Detect Drive Type &amp; Speed</span></label>
+            <button type="button" class="btn secondary small-btn" id="btnAutoTuneDash" style="margin-bottom:4px;">Auto-Detect Now</button>
+            <span class="badge" id="autoTuneBadge" style="margin-bottom:6px;">Auto: Detecting…</span>
           </div>
         </div>
 
@@ -392,6 +395,7 @@
           <div class="form-row">
             <input type="text" id="inputTargetDir" class="input grow mono-text" placeholder="/Volumes/MySSD/iCloud Vault" />
             <button class="btn primary" id="btnSaveTargetDir">Save Destination</button>
+            <button class="btn secondary" id="btnAutoTuneStorage">Auto-Detect &amp; Tune</button>
             <button class="btn secondary" id="btnRunBenchStorage">Run 32 MB Speed Test</button>
           </div>
           <div id="storageInspectBox" class="mt-md muted small"></div>
@@ -559,6 +563,7 @@
                   <input type="number" min="0" id="fltUntilFound" class="input mono-num" value="0" />
                 </label>
               </div>
+              <label class="check-row mt-sm"><input type="checkbox" id="fltAutoTuneChk" checked /><span>Auto-Detect Drive Type &amp; Speed (selects best stream count automatically)</span></label>
 
               <div class="form-row">
                 <label class="grow">Created After (YYYY-MM-DD or 30d)

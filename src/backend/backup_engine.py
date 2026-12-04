@@ -53,7 +53,7 @@ from pyicloud_ipd.version_size import AssetVersionSize, LivePhotoVersionSize, Ve
 
 from .scheduler import send_macos_notification
 from .state_db import StateDB, normalize_target_root
-from .storage import check_mount_intact, inspect_storage_path
+from .storage import auto_tune_drive, check_mount_intact, inspect_storage_path
 from .telemetry import TelemetryTracker
 
 
@@ -1640,6 +1640,35 @@ class BackupEngine:
 
             run_id = self.db.create_run(acct["id"], "backup", target_dir)
             concurrency = max(1, min(16, int(settings.get("download_concurrency") or 4)))
+            if settings.get("auto_tune_concurrency", True):
+                try:
+                    tuned = auto_tune_drive(target_dir, measure_speed=True)
+                    rec = max(1, min(16, int(tuned.get("recommended_concurrency") or concurrency)))
+                    if rec != concurrency:
+                        concurrency = rec
+                        self.db.update_settings({"download_concurrency": concurrency})
+                    speed_note = (
+                        f", {tuned['write_mbytes_s']} MB/s write"
+                        if tuned.get("write_mbytes_s") is not None
+                        else ""
+                    )
+                    self.telemetry.log(
+                        "info",
+                        f"Auto-tuned for {tuned['volume_name']} ({tuned['device_type']}, {tuned['protocol']}{speed_note}): {concurrency} parallel streams.",
+                    )
+                    if tuned.get("write_mbytes_s") is not None:
+                        self.telemetry.set_drive_benchmark(
+                            {
+                                "volume_name": tuned["volume_name"],
+                                "mount_point": tuned["mount_point"],
+                                "test_size_mb": 8,
+                                "write_mbytes_s": tuned["write_mbytes_s"],
+                                "read_mbytes_s": tuned["read_mbytes_s"],
+                                "tested_at": tuned["tested_at"],
+                            }
+                        )
+                except Exception:
+                    pass
             expected_dev = storage["st_dev"]
             expected_mount = storage["mount_point"]
             set_exif = bool(settings.get("set_exif_datetime", True))

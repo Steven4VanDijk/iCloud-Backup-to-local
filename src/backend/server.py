@@ -20,7 +20,7 @@ from .backup_engine import BackupEngine
 from .gallery_and_cleaner import GalleryAndCleaner, _safe_within_root
 from .scheduler import apply_automation_settings, get_automation_status
 from .state_db import StateDB, normalize_target_root
-from .storage import benchmark_drive_speed, inspect_storage_path, list_storage_drives
+from .storage import auto_tune_drive, benchmark_drive_speed, inspect_storage_path, list_storage_drives
 from .telemetry import TelemetryTracker
 
 
@@ -196,6 +196,46 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
         except Exception as exc:
             return make_response(jsonify({"error": str(exc)}), 400)
 
+    @app.route("/api/storage/auto-tune", methods=["POST"])
+    def storage_auto_tune() -> Response:
+        body = request.get_json(silent=True) or {}
+        path = body.get("target_dir") or db.get_settings()["target_dir"]
+        force = bool(body.get("force", True))
+        try:
+            profile = auto_tune_drive(path, measure_speed=True, force=force)
+            updated = db.update_settings(
+                {
+                    "auto_tune_concurrency": True,
+                    "download_concurrency": profile["recommended_concurrency"],
+                }
+            )
+            if profile.get("write_mbytes_s") is not None:
+                telemetry.set_drive_benchmark(
+                    {
+                        "volume_name": profile["volume_name"],
+                        "mount_point": profile["mount_point"],
+                        "test_size_mb": 8,
+                        "write_mbytes_s": profile["write_mbytes_s"],
+                        "read_mbytes_s": profile["read_mbytes_s"],
+                        "tested_at": profile["tested_at"],
+                    }
+                )
+            speed_note = f", {profile['write_mbytes_s']} MB/s write" if profile.get("write_mbytes_s") else ""
+            telemetry.log(
+                "info",
+                f"Auto-tuned {profile['volume_name']} ({profile['device_type']}, {profile['protocol']}{speed_note}): "
+                f"{profile['recommended_concurrency']} parallel streams",
+            )
+            return jsonify(
+                {
+                    "profile": profile,
+                    "settings": updated,
+                    "storage": inspect_storage_path(updated["target_dir"]),
+                }
+            )
+        except Exception as exc:
+            return make_response(jsonify({"error": str(exc)}), 400)
+
     # ------------------------------------------------------------------
     # Settings
     # ------------------------------------------------------------------
@@ -205,12 +245,26 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
         updated = db.update_settings(body)
         if "bandwidth_limit_mbps" in body:
             engine.update_live_bandwidth_limit(float(updated.get("bandwidth_limit_mbps") or 0.0))
-        return jsonify(
-            {
-                "settings": updated,
-                "storage": inspect_storage_path(updated["target_dir"]),
-            }
-        )
+        auto_tune_profile = None
+        if (
+            "target_dir" in body
+            and "download_concurrency" not in body
+            and updated.get("auto_tune_concurrency", True)
+        ):
+            try:
+                auto_tune_profile = auto_tune_drive(updated["target_dir"], measure_speed=True)
+                rec = int(auto_tune_profile["recommended_concurrency"])
+                if rec != updated.get("download_concurrency"):
+                    updated = db.update_settings({"download_concurrency": rec})
+            except Exception:
+                auto_tune_profile = None
+        resp_body: Dict[str, Any] = {
+            "settings": updated,
+            "storage": inspect_storage_path(updated["target_dir"]),
+        }
+        if auto_tune_profile is not None:
+            resp_body["auto_tune"] = auto_tune_profile
+        return jsonify(resp_body)
 
     # ------------------------------------------------------------------
     # Multi-Account & 2FA

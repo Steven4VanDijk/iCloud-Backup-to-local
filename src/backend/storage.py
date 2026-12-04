@@ -14,6 +14,8 @@ from typing import Any, Dict, List, Optional, Tuple
 SKIP_VOLUME_NAMES = {"Preboot", "Recovery", "VM", "Update", "xART", "iSCPreboot", "Hardware"}
 _DISKUTIL_CACHE_LOCK = threading.Lock()
 _DISKUTIL_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_AUTO_TUNE_CACHE_LOCK = threading.Lock()
+_AUTO_TUNE_CACHE: Dict[Tuple[str, int], Tuple[float, Dict[str, Any]]] = {}
 
 
 def _diskutil_info(path: str) -> Dict[str, Any]:
@@ -84,6 +86,8 @@ def inspect_storage_path(target_path: str) -> Dict[str, Any]:
     protocol = str(info.get("BusProtocol") or ("Apple Fabric" if is_internal else "External"))
     fs_type = str(info.get("FilesystemName") or info.get("FilesystemType") or "APFS")
     volume_uuid = str(info.get("VolumeUUID") or "")
+    solid_state = _resolve_solid_state(info)
+    profile = _classify_drive_profile(is_internal, protocol, solid_state)
 
     # On macOS, /Volumes/<Name> missing means external volume is disconnected
     volumes_prefix = "/Volumes/"
@@ -108,6 +112,9 @@ def inspect_storage_path(target_path: str) -> Dict[str, Any]:
         "volume_uuid": volume_uuid,
         "is_internal": is_internal,
         "protocol": protocol,
+        "solid_state": solid_state,
+        "device_type": profile["device_type"],
+        "recommended_concurrency": profile["recommended_concurrency"],
         "filesystem": fs_type,
         "total_bytes": total_b,
         "used_bytes": used_b,
@@ -168,6 +175,9 @@ def list_storage_drives() -> List[Dict[str, Any]]:
             if total_b <= 0:
                 continue
             is_internal = bool(info.get("Internal", real_mount == "/"))
+            protocol = str(info.get("BusProtocol") or ("Apple Fabric" if is_internal else "External"))
+            solid_state = _resolve_solid_state(info)
+            profile = _classify_drive_profile(is_internal, protocol, solid_state)
             vol_name = info.get("VolumeName") or ("Macintosh HD" if real_mount == "/" else os.path.basename(cand))
             suggested_backup_dir = (
                 os.path.expanduser("~/Pictures/iCloud Vault")
@@ -181,7 +191,10 @@ def list_storage_drives() -> List[Dict[str, Any]]:
                     "volume_uuid": str(info.get("VolumeUUID") or ""),
                     "is_internal": is_internal,
                     "kind": "Internal" if is_internal else "External",
-                    "protocol": str(info.get("BusProtocol") or ("Apple Fabric" if is_internal else "External")),
+                    "protocol": protocol,
+                    "solid_state": solid_state,
+                    "device_type": profile["device_type"],
+                    "recommended_concurrency": profile["recommended_concurrency"],
                     "media_type": str(info.get("MediaType") or "Generic"),
                     "filesystem": str(info.get("FilesystemName") or info.get("FilesystemType") or "APFS"),
                     "total_bytes": total_b,
@@ -244,3 +257,124 @@ def benchmark_drive_speed(target_dir: str, size_mb: int = 32) -> Dict[str, Any]:
                 temp_file.unlink()
         except OSError:
             pass
+
+
+def _resolve_solid_state(info: Dict[str, Any]) -> Optional[bool]:
+    """Resolve SolidState flag from volume plist or its ParentWholeDisk."""
+    if "SolidState" in info and info["SolidState"] is not None:
+        return bool(info["SolidState"])
+    parent = info.get("ParentWholeDisk")
+    if parent:
+        parent_info = _diskutil_info(f"/dev/{parent}")
+        if "SolidState" in parent_info and parent_info["SolidState"] is not None:
+            return bool(parent_info["SolidState"])
+    return None
+
+
+def _classify_drive_profile(
+    is_internal: bool,
+    protocol: str,
+    solid_state: Optional[bool],
+    write_mbytes_s: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Determine hardware class and optimal parallel stream count."""
+    proto_upper = (protocol or "").strip().upper()
+    if proto_upper in {"SMB", "AFP", "NFS", "WEBDAV"}:
+        streams = 4 if (write_mbytes_s is not None and write_mbytes_s >= 100.0) else 2
+        return {
+            "device_type": "Network Share",
+            "recommended_concurrency": streams,
+            "reason": f"{protocol} network share ({streams} streams prevents SMB/NAS contention)",
+        }
+
+    if is_internal:
+        if solid_state is False:
+            streams = 2 if (write_mbytes_s is not None and write_mbytes_s < 45.0) else 4
+            return {
+                "device_type": "Internal HDD",
+                "recommended_concurrency": streams,
+                "reason": f"Internal spinning disk ({streams} streams avoids head thrashing)",
+            }
+        return {
+            "device_type": "Internal SSD",
+            "recommended_concurrency": 8,
+            "reason": f"High-speed internal {protocol} SSD (8 parallel streams)",
+        }
+
+    # External drive: combine SolidState metadata + measured write throughput
+    is_fast_ssd = solid_state is True or (write_mbytes_s is not None and write_mbytes_s >= 220.0)
+    if is_fast_ssd:
+        streams = 8 if (write_mbytes_s is None or write_mbytes_s >= 250.0) else 6
+        return {
+            "device_type": "External SSD",
+            "recommended_concurrency": streams,
+            "reason": f"External {protocol} SSD ({streams} parallel streams)",
+        }
+
+    if write_mbytes_s is not None and write_mbytes_s < 45.0:
+        return {
+            "device_type": "External Slow USB / SD",
+            "recommended_concurrency": 2,
+            "reason": f"Slow external storage ({write_mbytes_s:.1f} MB/s write -> 2 gentle streams)",
+        }
+
+    return {
+        "device_type": "External USB HDD",
+        "recommended_concurrency": 4,
+        "reason": f"External {protocol} hard drive (4 streams avoids SMR/HDD head thrashing)",
+    }
+
+
+def auto_tune_drive(
+    target_path: str, measure_speed: bool = True, force: bool = False
+) -> Dict[str, Any]:
+    """Auto-detect plugged-in drive type & write speed and choose optimal concurrency."""
+    info = inspect_storage_path(target_path)
+    cache_key = (str(info["mount_point"]), int(info["st_dev"]))
+    now = time.monotonic()
+    if not force:
+        with _AUTO_TUNE_CACHE_LOCK:
+            cached = _AUTO_TUNE_CACHE.get(cache_key)
+            if cached and (now - cached[0]) < 300.0:
+                return dict(cached[1])
+
+    write_mb: Optional[float] = None
+    read_mb: Optional[float] = None
+    tested_at: Optional[float] = None
+    if (
+        measure_speed
+        and info["is_mounted"]
+        and info["writable"]
+        and info["free_bytes"] >= 72 * 1024 * 1024
+    ):
+        try:
+            bench = benchmark_drive_speed(target_path, size_mb=8)
+            write_mb = float(bench["write_mbytes_s"])
+            read_mb = float(bench["read_mbytes_s"])
+            tested_at = float(bench["tested_at"])
+        except Exception:
+            pass
+
+    profile = _classify_drive_profile(
+        is_internal=bool(info["is_internal"]),
+        protocol=str(info["protocol"]),
+        solid_state=info.get("solid_state"),
+        write_mbytes_s=write_mb,
+    )
+    result = {
+        "volume_name": info["volume_name"],
+        "mount_point": info["mount_point"],
+        "st_dev": info["st_dev"],
+        "is_internal": info["is_internal"],
+        "protocol": info["protocol"],
+        "solid_state": info.get("solid_state"),
+        "device_type": profile["device_type"],
+        "write_mbytes_s": write_mb,
+        "read_mbytes_s": read_mb,
+        "recommended_concurrency": profile["recommended_concurrency"],
+        "reason": profile["reason"],
+        "tested_at": tested_at,
+    }
+    with _AUTO_TUNE_CACHE_LOCK:
+        _AUTO_TUNE_CACHE[cache_key] = (now, dict(result))
+    return result

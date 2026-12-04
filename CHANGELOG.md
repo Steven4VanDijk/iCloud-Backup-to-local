@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.4.1 (2026-12-04)
+- **Automatic Device Type & Speed Detection (`auto_tune_drive`)**: Automatically classifies plugged-in internal and external drives (`Internal SSD`, `External SSD`, `External USB HDD`, `External Slow USB / SD`, `Network Share`) via `diskutil` hardware metadata (`BusProtocol`, `SolidState`, `ParentWholeDisk`) plus a fast 8 MB sequential speed probe, and selects the optimal parallel stream count (`2` / `4` / `6` / `8`).
+- **Auto-Tune UI & API**: Added `POST /api/storage/auto-tune`, automatic tuning when switching destination drives or starting a backup, an **Auto-Detect Drive Type & Speed** toggle with live status badge, and per-drive hardware/recommended-stream pills in **Drives & Storage**.
+
 ## v1.4.0 (2026-12-04)
 - **Streaming Producer-Consumer Backup (`Start Backup`)**: Downloads now start in `<1 second` concurrently with CloudKit scanning via a bounded backpressure queue (`icv-scan` -> `ThreadPoolExecutor`), eliminating the 10–15 minute pre-scan delay on 50k+ libraries and preventing CloudKit URL expiration during downloads.
 - **Per-Directory `os.scandir` Cache**: Replaced ~55k per-file `stat`/`isfile` USB syscalls during scan and pre-flight with in-memory per-folder `os.scandir` caching.

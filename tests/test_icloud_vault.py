@@ -30,8 +30,11 @@ from backend.gallery_and_cleaner import GalleryAndCleaner
 from backend.server import create_app
 from backend.state_db import StateDB
 from backend.storage import (
+    _AUTO_TUNE_CACHE,
     _DISKUTIL_CACHE,
+    _classify_drive_profile,
     _diskutil_info,
+    auto_tune_drive,
     benchmark_drive_speed,
     check_mount_intact,
     inspect_storage_path,
@@ -654,6 +657,40 @@ class ICloudVaultTests(unittest.TestCase):
             self.assertEqual(info2.get("VolumeName"), "MockDisk")
             self.assertEqual(mock_run.call_count, 1)
 
+    def test_auto_tune_drive_classification_and_api(self) -> None:
+        # Verify hardware + speed classification rules across device types
+        int_ssd = _classify_drive_profile(True, "Apple Fabric", True, 2400.0)
+        self.assertEqual(int_ssd["device_type"], "Internal SSD")
+        self.assertEqual(int_ssd["recommended_concurrency"], 8)
+
+        ext_ssd = _classify_drive_profile(False, "USB", True, 450.0)
+        self.assertEqual(ext_ssd["device_type"], "External SSD")
+        self.assertEqual(ext_ssd["recommended_concurrency"], 8)
+
+        ext_hdd = _classify_drive_profile(False, "USB", False, 105.0)
+        self.assertEqual(ext_hdd["device_type"], "External USB HDD")
+        self.assertEqual(ext_hdd["recommended_concurrency"], 4)
+
+        slow_usb = _classify_drive_profile(False, "USB", False, 22.0)
+        self.assertEqual(slow_usb["device_type"], "External Slow USB / SD")
+        self.assertEqual(slow_usb["recommended_concurrency"], 2)
+
+        nas = _classify_drive_profile(False, "SMB", None, 60.0)
+        self.assertEqual(nas["device_type"], "Network Share")
+        self.assertEqual(nas["recommended_concurrency"], 2)
+
+        # Verify POST /api/storage/auto-tune updates DB settings & telemetry
+        _AUTO_TUNE_CACHE.clear()
+        app = create_app(SRC_DIR, auth_token="tune-tok")
+        client = app.test_client()
+        hdr = {"X-Vault-Token": "tune-tok"}
+        r = client.post("/api/storage/auto-tune", headers=hdr, json={"target_dir": str(self.backup_dir), "force": True})
+        self.assertEqual(r.status_code, 200)
+        body = r.get_json()
+        self.assertIn(body["profile"]["recommended_concurrency"], (2, 4, 6, 8))
+        self.assertTrue(body["settings"]["auto_tune_concurrency"])
+        self.assertEqual(body["settings"]["download_concurrency"], body["profile"]["recommended_concurrency"])
+
     def test_app_bundle_validity(self) -> None:
         app_bundle = ROOT_DIR / "iCloud Vault.app"
         plist_path = app_bundle / "Contents" / "Info.plist"
@@ -666,7 +703,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.4.0")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.4.1")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
         cs = subprocess.run(
             ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],

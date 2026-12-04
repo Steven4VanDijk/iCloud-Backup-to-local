@@ -148,9 +148,16 @@
       state.settings = res.settings;
       state.storage = res.storage;
       $("inputTargetDir").value = chosenPath;
+      hydrateSettings();
       renderStorageBar();
       renderDrives();
-      showToast(`Destination set to ${chosenPath}`);
+      if (res.auto_tune) {
+        const at = res.auto_tune;
+        const spd = at.write_mbytes_s != null ? ` • ${at.write_mbytes_s} MB/s` : "";
+        showToast(`Destination set — Auto-tuned for ${at.device_type}${spd} (${at.recommended_concurrency} streams)`);
+      } else {
+        showToast(`Destination set to ${chosenPath}`);
+      }
     } catch (err) {
       showToast(err.message);
     }
@@ -397,7 +404,7 @@
         <div class="card drive-card ${selected ? "selected" : ""}" data-path="${esc(d.suggested_path)}">
           <div class="card-head">
             <div>
-              <span class="drive-pill">${esc(d.kind)} • ${esc(d.protocol)}</span>
+              <span class="drive-pill">${esc(d.device_type || d.kind)} • ${esc(d.protocol)} • ${esc(d.recommended_concurrency || 4)} streams</span>
               <div class="drive-title mt-sm">${esc(d.volume_name)}</div>
             </div>
             <span class="badge mono-num">${Number(d.used_percent).toFixed(1)}%</span>
@@ -580,8 +587,18 @@
     $("fltCreatedBefore").value = s.created_before || "";
     $("fltExclude").value = s.exclude_patterns || "";
     const conc = String(s.download_concurrency || 4);
+    const autoTune = s.auto_tune_concurrency !== false;
     if ($("fltConcurrency")) $("fltConcurrency").value = conc;
     if ($("dashConcurrencySel")) $("dashConcurrencySel").value = conc;
+    if ($("dashAutoTuneChk")) $("dashAutoTuneChk").checked = autoTune;
+    if ($("fltAutoTuneChk")) $("fltAutoTuneChk").checked = autoTune;
+    if ($("autoTuneBadge")) {
+      const st = state.storage || {};
+      const devLabel = st.device_type || (st.is_internal ? "Internal SSD" : "External Drive");
+      $("autoTuneBadge").textContent = autoTune
+        ? `Auto: ${devLabel} -> ${conc} Streams`
+        : `Manual: ${conc} Streams`;
+    }
     if ($("selLibrary")) $("selLibrary").value = s.library || "__ALL__";
     const bw = Number(s.bandwidth_limit_mbps || 0);
     $("bwSlider").value = bw;
@@ -737,13 +754,48 @@
       });
     });
 
+    async function runAutoTune(outEl = null) {
+      try {
+        showToast("Detecting drive type & write speed…");
+        const res = await api("/api/storage/auto-tune", { method: "POST", body: { force: true } });
+        state.settings = res.settings;
+        state.storage = res.storage;
+        hydrateSettings();
+        const p = res.profile;
+        const spd = p.write_mbytes_s != null ? ` (${p.write_mbytes_s} MB/s write)` : "";
+        const msg = `${p.volume_name}: ${p.device_type}${spd} -> ${p.recommended_concurrency} parallel streams`;
+        if (outEl) outEl.textContent = msg;
+        showToast(msg);
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
     $("dashConcurrencySel").addEventListener("change", async (e) => {
       const val = Number(e.target.value || 4);
-      if ($("fltConcurrency")) $("fltConcurrency").value = String(val);
-      const res = await api("/api/settings", { method: "POST", body: { download_concurrency: val } });
+      const res = await api("/api/settings", {
+        method: "POST",
+        body: { download_concurrency: val, auto_tune_concurrency: false },
+      });
       state.settings = res.settings;
-      showToast(`Set parallel download streams to ${val}.`);
+      hydrateSettings();
+      showToast(`Manual override: ${val} parallel streams.`);
     });
+
+    const onAutoTuneToggle = async (checked) => {
+      if (checked) {
+        await runAutoTune($("benchResultBox"));
+      } else {
+        const res = await api("/api/settings", { method: "POST", body: { auto_tune_concurrency: false } });
+        state.settings = res.settings;
+        hydrateSettings();
+        showToast("Auto-detect disabled (manual stream selection).");
+      }
+    };
+    $("dashAutoTuneChk").addEventListener("change", (e) => onAutoTuneToggle(e.target.checked));
+    $("fltAutoTuneChk").addEventListener("change", (e) => onAutoTuneToggle(e.target.checked));
+    $("btnAutoTuneDash").addEventListener("click", () => runAutoTune($("benchResultBox")));
+    $("btnAutoTuneStorage").addEventListener("click", () => runAutoTune($("benchResultBox")));
 
     document.querySelectorAll(".nav-item").forEach((b) =>
       b.addEventListener("click", () => switchTab(b.dataset.tab))
@@ -931,6 +983,10 @@
     });
     $("fltFolderStructure").addEventListener("input", updateFolderPreview);
 
+    $("fltConcurrency").addEventListener("change", () => {
+      if ($("fltAutoTuneChk")) $("fltAutoTuneChk").checked = false;
+    });
+
     $("btnSaveFilters").addEventListener("click", async () => {
       const res = await api("/api/settings", {
         method: "POST",
@@ -950,6 +1006,7 @@
           keep_unicode: $("fltUnicode").checked,
           prevent_sleep: $("fltSleep").checked,
           download_concurrency: Number($("fltConcurrency").value || 4),
+          auto_tune_concurrency: $("fltAutoTuneChk") ? $("fltAutoTuneChk").checked : true,
           recent_limit: Number($("fltRecent").value || 0),
           until_found: Number($("fltUntilFound").value || 0),
           created_after: $("fltCreatedAfter").value,
@@ -958,7 +1015,7 @@
         },
       });
       state.settings = res.settings;
-      if ($("dashConcurrencySel")) $("dashConcurrencySel").value = String(res.settings.download_concurrency || 4);
+      hydrateSettings();
       showToast("Backup rules saved.");
     });
 
