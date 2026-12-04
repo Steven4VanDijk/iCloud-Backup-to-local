@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.3.2 (2026-12-04)
+- Lowered macOS window `minSize` from `980x640` to `480x480` in `app_window.js` so macOS Window Tiling / half-screen snapping works on all MacBook and external displays.
+- Updated responsive CSS (`styles.css`) for half-screen (`<= 860px`) layout without hiding the sidebar toggle.
+
 ## v1.3.1 (2026-12-04)
 - Moved **Saved Profiles** to the top of the Account page when signed in, collapsed the Sign-In form automatically once authenticated, and added an **Add Profile** button (`+ Add Profile`) to sign in additional Apple ID accounts.
 

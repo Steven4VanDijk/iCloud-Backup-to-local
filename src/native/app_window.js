@@ -332,7 +332,7 @@ function openMainWindow() {
     false
   );
   mainWindow.title = "iCloud Vault — Photos & Videos Backup";
-  mainWindow.minSize = $.NSMakeSize(980, 640);
+  mainWindow.minSize = $.NSMakeSize(480, 480);
   mainWindow.delegate = handler;
   mainWindow.collectionBehavior = $.NSWindowCollectionBehaviorFullScreenPrimary;
 
