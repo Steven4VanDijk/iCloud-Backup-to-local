@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.7.0 (2026-12-04)
+- **Single-Page Home + Unified Settings**: Removed the left sidebar completely and placed a compact frosted top bar (`iCloud Downloader` logo, live status pill, Sleep Guard, Account pill, Theme selector, and **Settings** button `⌘,`).
+- **Consolidated Settings View (`#tab-settings`)**: Moved **Storage**, **Filters & Rules**, **Verify & Reports**, **Gallery & Space Saver**, **Auto-Backup**, and **iCloud Account** into clean macOS Segmented Control panes inside the **Settings** view (`← Home` to return).
+- **Equal-Height Cards & Native Menu Fix**: Equalized card heights across `.two-col`, `.drives-grid`, `.kpi-grid`, and `.audit-kpis` rows, and implemented `validateMenuItem:` / explicit item enabling in `app_window.js` so `iCloud Downloader -> Settings… ⌘,` is enabled and clickable in the macOS menu bar.
+
 ## v1.6.0 (2026-12-04)
 - **Renamed App to iCloud Downloader + Apple System App Icon**: Renamed the macOS bundle (`iCloud Downloader.app`), window title, sidebar header, notifications, and metadata to **iCloud Downloader**, and crafted a crisp Apple-system-vibe gradient cloud + downward transfer glyph icon in `make_icon.py` and the sidebar SVG.
 - **Redesigned Home Dashboard**:

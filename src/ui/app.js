@@ -33,10 +33,8 @@
     key: `<svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>`,
   };
 
-  function applySidebarCollapsed(collapsed) {
-    const isHidden = Boolean(collapsed);
-    $("appShell").classList.toggle("sidebar-hidden", isHidden);
-    $("btnShowSidebar").classList.toggle("hidden", !isHidden);
+  function applySidebarCollapsed(_collapsed) {
+    // Single-page navigation has no left sidebar
   }
 
   function applyDashboardWidgets(widgets) {
@@ -191,29 +189,48 @@
     if (res && res.ok) showToast(`Report saved to ${res.path}`);
   };
 
-  window.__openSettingsTab = () => switchTab("filters");
+  window.__openSettingsTab = () => openSettings(state.lastSettingsPane || "storage");
   window.__pickDestination = () => pickFolder();
 
   function pickFolder() {
     if (!postNative({ action: "pickFolder", currentPath: state.settings.target_dir || "/Volumes" })) {
-      switchTab("storage");
+      openSettings("storage");
       $("inputTargetDir").focus();
-      showToast("Enter or choose a storage path in Drives & Storage.");
+      showToast("Enter or choose a storage path in Storage settings.");
     }
   }
 
-  // Navigation
+  function goHome() {
+    $("tab-dashboard").classList.add("active");
+    $("tab-settings").classList.remove("active");
+    if ($("btnOpenSettings")) $("btnOpenSettings").classList.remove("primary");
+  }
+
+  function openSettings(paneName = "storage") {
+    state.lastSettingsPane = paneName;
+    $("tab-dashboard").classList.remove("active");
+    $("tab-settings").classList.add("active");
+    if ($("btnOpenSettings")) $("btnOpenSettings").classList.add("primary");
+
+    document.querySelectorAll("#settingsSegmentedBar .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.settingsPane === paneName);
+    });
+    document.querySelectorAll(".settings-pane").forEach((p) => {
+      p.classList.toggle("active", p.id === `pane-${paneName}`);
+    });
+    if (paneName === "gallery") loadGallery();
+    if (paneName === "verify") loadVerifyInitial();
+    if (paneName === "automation") loadAutomation();
+    if (paneName === "storage") refreshDrives();
+  }
+
+  // Unified tab router (Home vs Settings panes)
   function switchTab(tabName) {
-    document.querySelectorAll(".nav-item").forEach((b) => {
-      b.classList.toggle("active", b.dataset.tab === tabName);
-    });
-    document.querySelectorAll(".tab-panel").forEach((p) => {
-      p.classList.toggle("active", p.id === `tab-${tabName}`);
-    });
-    if (tabName === "gallery") loadGallery();
-    if (tabName === "verify") loadVerifyInitial();
-    if (tabName === "automation") loadAutomation();
-    if (tabName === "storage") refreshDrives();
+    if (tabName === "dashboard" || tabName === "home") {
+      goHome();
+    } else {
+      openSettings(tabName || "storage");
+    }
   }
 
   function goToSignIn() {
@@ -514,32 +531,22 @@
     const topBtn = $("authHeaderBadge");
     const topIcon = $("authHeaderIcon");
     const topLabel = $("authHeaderLabel");
-    const sideLabel = $("sidebarAccountMini");
-    const sideDot = $("sidebarAcctDot");
 
     if (auth.requires_mfa) {
-      sideLabel.textContent = "2FA Required · Verify";
-      sideDot.className = "dot need_mfa";
       topIcon.innerHTML = SVG_ICONS.key;
       topLabel.textContent = "2FA Required · Enter Code";
       topBtn.className = "badge auth-btn warning";
     } else if (auth.authenticated && acct) {
       const displayName = acct.label || acct.apple_id;
-      sideLabel.textContent = displayName;
-      sideDot.className = "dot completed";
       topIcon.innerHTML = SVG_ICONS.cloud;
       topLabel.textContent = displayName;
       topBtn.className = "badge auth-btn ok";
     } else if (acct) {
       const displayName = acct.label || acct.apple_id;
-      sideLabel.textContent = `${displayName} · Sign In`;
-      sideDot.className = "dot paused";
       topIcon.innerHTML = SVG_ICONS.lock;
       topLabel.textContent = `${displayName} · Sign In`;
       topBtn.className = "badge auth-btn warning";
     } else {
-      sideLabel.textContent = "Sign In to iCloud";
-      sideDot.className = "dot idle";
       topIcon.innerHTML = SVG_ICONS.lock;
       topLabel.textContent = "Not Signed In · Sign In";
       topBtn.className = "badge auth-btn warning";
@@ -806,18 +813,12 @@
   // Event Wiring
   function bindEvents() {
     $("authHeaderBadge").addEventListener("click", goToSignIn);
-    $("sidebarAccountBtn").addEventListener("click", goToSignIn);
-
-    $("btnHideSidebar").addEventListener("click", async () => {
-      applySidebarCollapsed(true);
-      const res = await api("/api/settings", { method: "POST", body: { sidebar_collapsed: true } });
-      state.settings = res.settings;
-    });
-    $("btnShowSidebar").addEventListener("click", async () => {
-      applySidebarCollapsed(false);
-      const res = await api("/api/settings", { method: "POST", body: { sidebar_collapsed: false } });
-      state.settings = res.settings;
-    });
+    $("btnOpenSettings").addEventListener("click", () => openSettings(state.lastSettingsPane || "storage"));
+    $("btnBackHome").addEventListener("click", goHome);
+    $("btnGoHomeBrand").addEventListener("click", goHome);
+    document.querySelectorAll("#settingsSegmentedBar .seg-btn").forEach((btn) =>
+      btn.addEventListener("click", () => openSettings(btn.dataset.settingsPane))
+    );
 
     $("btnCustomizeDash").addEventListener("click", () => {
       $("dashCustomizePanel").classList.toggle("hidden");
@@ -958,10 +959,6 @@
     $("fltAutoTuneChk").addEventListener("change", (e) => onAutoTuneToggle(e.target.checked));
     $("btnAutoTuneDash").addEventListener("click", () => runAutoTune($("benchResultBox")));
     $("btnAutoTuneStorage").addEventListener("click", () => runAutoTune($("benchResultBox")));
-
-    document.querySelectorAll(".nav-item").forEach((b) =>
-      b.addEventListener("click", () => switchTab(b.dataset.tab))
-    );
 
     $("themeSelect").addEventListener("change", async (e) => {
       applyTheme(e.target.value);

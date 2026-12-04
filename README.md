@@ -1,6 +1,6 @@
 # iCloud Downloader
 
-**iCloud Downloader** is a native macOS `.app` (`v1.6.0`) for backing up photos and videos directly from iCloud to internal or external storage drives, featuring real-time throughput telemetry, auto-tuned streaming multi-stream downloads, a customizable drag-and-drop **Home** dashboard, integrity verification, an in-app gallery, and `LaunchAgent` automation.
+**iCloud Downloader** is a native macOS `.app` (`v1.7.0`) for backing up photos and videos directly from iCloud to internal or external storage drives, featuring real-time throughput telemetry, auto-tuned streaming multi-stream downloads, a single-page customizable **Home** dashboard with a unified **Settings** (`⌘,`) view, integrity verification, an in-app gallery, and `LaunchAgent` automation.
 
 ## Features
 

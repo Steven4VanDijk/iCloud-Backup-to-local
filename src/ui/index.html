@@ -7,11 +7,11 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="app-shell" id="appShell">
-    <!-- Sidebar -->
-    <aside class="sidebar" id="appSidebar">
-      <div class="brand-row">
-        <div class="brand">
+  <div class="app-shell single-page" id="appShell">
+    <!-- Top Unified App Header (Single-Page Navigation) -->
+    <header class="topbar" id="appTopbar">
+      <div class="topbar-left">
+        <button type="button" class="brand brand-home-btn" id="btnGoHomeBrand" title="Go to Home">
           <div class="brand-icon" aria-hidden="true">
             <svg viewBox="0 0 36 36" fill="none">
               <defs>
@@ -29,123 +29,44 @@
             </svg>
           </div>
           <div>
-            <div class="brand-name">iCloud Downloader <span class="muted small">v1.6.0</span></div>
-            <div class="brand-sub">macOS Photo &amp; Video Sync</div>
+            <div class="brand-name">iCloud Downloader <span class="muted small">v1.7.0</span></div>
           </div>
-        </div>
-        <button type="button" class="icon-btn" id="btnHideSidebar" title="Hide Menu Bar" aria-label="Hide Menu Bar">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="4" width="18" height="16" rx="2"/>
-            <path d="M9 4v16"/>
-            <path d="m15 10-2 2 2 2"/>
-          </svg>
         </button>
-      </div>
-
-      <div class="sidebar-status-pill" id="sidebarStatusPill">
-        <span class="dot idle" id="sidebarDot"></span>
-        <span id="sidebarStateText">Idle</span>
-        <span class="mono-num ml-auto" id="sidebarPctText">0%</span>
-      </div>
-
-      <nav class="nav-list" id="navList">
-        <button class="nav-item active" data-tab="dashboard">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 10.5 12 3l9 7.5"/>
-            <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/>
-          </svg>
-          <span>Home</span>
-        </button>
-        <button class="nav-item" data-tab="storage">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="22" y1="12" x2="2" y2="12"/>
-            <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
-            <line x1="6" y1="16" x2="6.01" y2="16"/>
-            <line x1="10" y1="16" x2="10.01" y2="16"/>
-          </svg>
-          <span>Drives &amp; Storage</span>
-        </button>
-        <button class="nav-item" data-tab="filters">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="4" y1="21" x2="4" y2="14"/>
-            <line x1="4" y1="10" x2="4" y2="3"/>
-            <line x1="12" y1="21" x2="12" y2="12"/>
-            <line x1="12" y1="8" x2="12" y2="3"/>
-            <line x1="20" y1="21" x2="20" y2="16"/>
-            <line x1="20" y1="12" x2="20" y2="3"/>
-            <line x1="1" y1="14" x2="7" y2="14"/>
-            <line x1="9" y1="8" x2="15" y2="8"/>
-            <line x1="17" y1="16" x2="23" y2="16"/>
-          </svg>
-          <span>Filters &amp; Organization</span>
-        </button>
-        <button class="nav-item" data-tab="verify">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-            <path d="m9 12 2 2 4-4"/>
-          </svg>
-          <span>Verify &amp; Reports</span>
-        </button>
-        <button class="nav-item" data-tab="gallery">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="18" height="18" rx="2"/>
-            <circle cx="8.5" cy="8.5" r="1.5"/>
-            <path d="m21 15-5-5L5 21"/>
-          </svg>
-          <span>Gallery &amp; Space Saver</span>
-        </button>
-        <button class="nav-item" data-tab="automation">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9"/>
-            <polyline points="12 7 12 12 15.5 14"/>
-          </svg>
-          <span>Auto-Backup</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <button type="button" class="acct-mini-btn" id="sidebarAccountBtn" title="Open iCloud Sign-In">
-          <span class="dot idle" id="sidebarAcctDot"></span>
-          <span class="acct-mini-label" id="sidebarAccountMini">Sign In to iCloud</span>
-          <svg class="ico ico-sm acct-mini-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 18l6-6-6-6"/>
-          </svg>
-        </button>
-        <div class="theme-row">
-          <span class="muted small">Theme</span>
-          <select id="themeSelect" class="select-compact">
-            <option value="auto">Auto</option>
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-          </select>
+        <div class="topbar-status-pill" id="sidebarStatusPill">
+          <span class="dot idle" id="sidebarDot"></span>
+          <span id="sidebarStateText">Idle</span>
+          <span class="mono-num" id="sidebarPctText">0%</span>
         </div>
       </div>
-    </aside>
 
-    <!-- Main Workspace -->
-    <main class="main-area">
-      <div class="global-corner-bar">
-        <button type="button" class="btn secondary small-btn hidden" id="btnShowSidebar" title="Show Menu Bar">
+      <div class="topbar-right btn-group">
+        <span class="badge" id="sleepGuardBadge" title="Mac Sleep Guard (caffeinate)">
+          <svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+          <span id="sleepGuardText">Sleep Guard On</span>
+        </span>
+        <button type="button" class="badge auth-btn warning" id="authHeaderBadge" title="Manage iCloud Account">
+          <span id="authHeaderIcon" class="inline-ico"></span>
+          <span id="authHeaderLabel">Not Signed In</span>
+        </button>
+        <select id="themeSelect" class="select-compact" aria-label="Appearance Theme" title="Appearance Theme">
+          <option value="auto">Auto</option>
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+        </select>
+        <button type="button" class="btn secondary small-btn" id="btnOpenSettings" title="Open Settings (Cmd+,)">
           <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="4" width="18" height="16" rx="2"/>
-            <path d="M9 4v16"/>
-            <path d="m14 10 2 2-2 2"/>
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 0 1 0 4h-.09c-.74-.02-1.25.4-1.51 1Z"/>
           </svg>
-          <span>Menu</span>
+          <span>Settings</span>
         </button>
-        <div class="ml-auto btn-group">
-          <span class="badge" id="sleepGuardBadge" title="Mac Sleep Guard (caffeinate)">
-            <svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
-            </svg>
-            <span id="sleepGuardText">Sleep Guard On</span>
-          </span>
-          <button type="button" class="badge auth-btn warning" id="authHeaderBadge" title="Go to iCloud Sign-In">
-            <span id="authHeaderIcon" class="inline-ico"></span>
-            <span id="authHeaderLabel">Not Signed In</span>
-          </button>
-        </div>
       </div>
+    </header>
+
+    <!-- Main Single-Column Workspace -->
+    <main class="main-area">
       <div id="toastBanner" class="toast hidden"></div>
 
       <!-- TAB 1: HOME DASHBOARD -->
@@ -379,113 +300,121 @@
         </div>
       </section>
 
-      <!-- TAB 2: DRIVES & STORAGE -->
-      <section class="tab-panel" id="tab-storage">
-        <header class="page-head">
-          <div>
-            <h1>Internal &amp; External Storage</h1>
-            <p class="muted">Select where iCloud Vault saves your photos and videos. External drives include disconnect auto-pause protection.</p>
-          </div>
+      <!-- PAGE 2: UNIFIED SETTINGS (Storage, Filters, Verify, Gallery, Auto-Backup, Account) -->
+      <section class="tab-panel" id="tab-settings">
+        <header class="page-head settings-page-head">
           <div class="btn-group">
-            <button class="btn secondary" id="btnRefreshDrives">
+            <button type="button" class="btn secondary small-btn" id="btnBackHome">
               <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
-                <path d="M21 3v5h-5"/>
+                <path d="m15 18-6-6 6-6"/>
               </svg>
-              <span>Refresh Drives</span>
+              <span>Home</span>
             </button>
-            <button class="btn primary" id="btnPickFolderStorage">Choose Folder via Finder…</button>
+            <h1>Settings</h1>
+          </div>
+          <div class="segmented-bar" id="settingsSegmentedBar" role="tablist" aria-label="Settings Sections">
+            <button type="button" class="seg-btn active" data-settings-pane="storage">Storage</button>
+            <button type="button" class="seg-btn" data-settings-pane="filters">Filters &amp; Rules</button>
+            <button type="button" class="seg-btn" data-settings-pane="verify">Verify &amp; Reports</button>
+            <button type="button" class="seg-btn" data-settings-pane="gallery">Gallery &amp; Space</button>
+            <button type="button" class="seg-btn" data-settings-pane="automation">Auto-Backup</button>
+            <button type="button" class="seg-btn" data-settings-pane="account">iCloud Account</button>
           </div>
         </header>
 
-        <div class="drives-grid" id="drivesGrid"></div>
-
-        <div class="card mt-lg">
-          <div class="card-head">
-            <h3>Custom Destination Path &amp; Drive Benchmark</h3>
+        <!-- SETTINGS PANE: STORAGE -->
+        <div class="settings-pane active" id="pane-storage">
+          <div class="pane-head">
+            <div>
+              <h2>Internal &amp; External Storage</h2>
+              <p class="muted">Select where iCloud Downloader saves your photos and videos. External drives include disconnect auto-pause protection.</p>
+            </div>
+            <div class="btn-group">
+              <button class="btn secondary" id="btnRefreshDrives">Refresh Drives</button>
+              <button class="btn primary" id="btnPickFolderStorage">Choose Folder via Finder…</button>
+            </div>
           </div>
-          <div class="form-row">
-            <input type="text" id="inputTargetDir" class="input grow mono-text" placeholder="/Volumes/MySSD/iCloud Vault" />
-            <button class="btn primary" id="btnSaveTargetDir">Save Destination</button>
-            <button class="btn secondary" id="btnAutoTuneStorage">Auto-Detect &amp; Tune</button>
-            <button class="btn secondary" id="btnRunBenchStorage">Run 32 MB Speed Test</button>
-          </div>
-          <div id="storageInspectBox" class="mt-md muted small"></div>
-          <div id="benchResultBox" class="mt-sm"></div>
-        </div>
-      </section>
 
-      <!-- TAB 3: ICLOUD ACCOUNT & 2FA (Navigated via Top-Right & Bottom-Left Sign-In buttons) -->
-      <section class="tab-panel" id="tab-account">
-        <header class="page-head">
-          <div>
-            <h1>Sign In to iCloud</h1>
-            <p class="muted">Credentials and session tokens are encrypted locally via macOS Keychain &amp; AES-256-GCM.</p>
-          </div>
-        </header>
+          <div class="drives-grid" id="drivesGrid"></div>
 
-        <div class="signin-wrap">
-          <!-- Saved Profiles: shown at the top when signed in -->
-          <div class="card hidden" id="savedAccountsCard">
+          <div class="card mt-lg">
             <div class="card-head">
-              <h3>Saved Profiles</h3>
-              <button type="button" class="btn primary small-btn" id="btnShowAddProfile">
-                <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <line x1="12" y1="5" x2="12" y2="19"/>
-                  <line x1="5" y1="12" x2="19" y2="12"/>
-                </svg>
-                <span>Add Profile</span>
-              </button>
+              <h3>Custom Destination Path &amp; Drive Benchmark</h3>
             </div>
-            <div id="accountsListBox" class="stack-list"></div>
-          </div>
-
-          <div class="card mt-md" id="signInCard">
-            <div class="card-head">
-              <h3>iCloud Account</h3>
-              <button type="button" class="btn secondary small-btn hidden" id="btnCancelAddProfile">Cancel</button>
+            <div class="form-row">
+              <input type="text" id="inputTargetDir" class="input grow mono-text" placeholder="/Volumes/MySSD/iCloud Vault" />
+              <button class="btn primary" id="btnSaveTargetDir">Save Destination</button>
+              <button class="btn secondary" id="btnAutoTuneStorage">Auto-Detect &amp; Tune</button>
+              <button class="btn secondary" id="btnRunBenchStorage">Run 32 MB Speed Test</button>
             </div>
-            <div class="form-stack">
-              <label>Profile Name
-                <input type="text" id="acctLabel" class="input" placeholder="Personal" autocomplete="off" />
-              </label>
-              <label>Email
-                <input type="email" id="acctAppleId" class="input" placeholder="name@icloud.com" autocomplete="username" />
-              </label>
-              <label>Password
-                <input type="password" id="acctPassword" class="input" placeholder="••••••••••••" autocomplete="current-password" />
-              </label>
-              <button class="btn primary" id="btnSignIn">Sign In</button>
-              <div id="authFeedback" class="small muted"></div>
-            </div>
-          </div>
-
-          <!-- 2FA Panel: strictly hidden unless required -->
-          <div class="card hidden mt-md" id="mfaCard">
-            <div class="card-head">
-              <h3>Two-Factor Verification Required</h3>
-              <span class="badge warning">2FA</span>
-            </div>
-            <p class="small muted">Enter the 6-digit verification code sent to your trusted Apple device, or request an SMS below.</p>
-            <div class="form-row mt-sm">
-              <input type="text" id="mfaCodeInput" class="input mono-num" maxlength="6" placeholder="123456" autocomplete="one-time-code" />
-              <button class="btn primary" id="btnVerifyMfa">Verify Code</button>
-            </div>
-            <div id="mfaDevicesBox" class="mt-sm"></div>
-            <div id="mfaErrorBox" class="small error-text mt-sm"></div>
+            <div id="storageInspectBox" class="mt-md muted small"></div>
+            <div id="benchResultBox" class="mt-sm"></div>
           </div>
         </div>
-      </section>
 
-      <!-- TAB 4: FILTERS & ORGANIZATION -->
-      <section class="tab-panel" id="tab-filters">
-        <header class="page-head">
-          <div>
-            <h1>Media Filters &amp; Folder Organization</h1>
-            <p class="muted">Control download speed concurrency, folder structure, EXIF/XMP metadata, and macOS Sleep Guard.</p>
+        <!-- SETTINGS PANE: ACCOUNT -->
+        <div class="settings-pane" id="pane-account">
+          <div class="pane-head">
+            <div>
+              <h2>iCloud Account &amp; Profiles</h2>
+              <p class="muted">Credentials and session tokens are encrypted locally via macOS Keychain &amp; AES-256-GCM.</p>
+            </div>
           </div>
-          <button class="btn primary" id="btnSaveFilters">Save Rules</button>
-        </header>
+
+          <div class="signin-wrap">
+            <div class="card hidden" id="savedAccountsCard">
+              <div class="card-head">
+                <h3>Saved Profiles</h3>
+                <button type="button" class="btn primary small-btn" id="btnShowAddProfile">Add Profile</button>
+              </div>
+              <div id="accountsListBox" class="stack-list"></div>
+            </div>
+
+            <div class="card mt-md" id="signInCard">
+              <div class="card-head">
+                <h3>iCloud Account</h3>
+                <button type="button" class="btn secondary small-btn hidden" id="btnCancelAddProfile">Cancel</button>
+              </div>
+              <div class="form-stack">
+                <label>Profile Name
+                  <input type="text" id="acctLabel" class="input" placeholder="Personal" autocomplete="off" />
+                </label>
+                <label>Email
+                  <input type="email" id="acctAppleId" class="input" placeholder="name@icloud.com" autocomplete="username" />
+                </label>
+                <label>Password
+                  <input type="password" id="acctPassword" class="input" placeholder="••••••••••••" autocomplete="current-password" />
+                </label>
+                <button class="btn primary" id="btnSignIn">Sign In</button>
+                <div id="authFeedback" class="small muted"></div>
+              </div>
+            </div>
+
+            <div class="card hidden mt-md" id="mfaCard">
+              <div class="card-head">
+                <h3>Two-Factor Verification Required</h3>
+                <span class="badge warning">2FA</span>
+              </div>
+              <p class="small muted">Enter the 6-digit verification code sent to your trusted Apple device, or request an SMS below.</p>
+              <div class="form-row mt-sm">
+                <input type="text" id="mfaCodeInput" class="input mono-num" maxlength="6" placeholder="123456" autocomplete="one-time-code" />
+                <button class="btn primary" id="btnVerifyMfa">Verify Code</button>
+              </div>
+              <div id="mfaDevicesBox" class="mt-sm"></div>
+              <div id="mfaErrorBox" class="small error-text mt-sm"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SETTINGS PANE: FILTERS -->
+        <div class="settings-pane" id="pane-filters">
+          <div class="pane-head">
+            <div>
+              <h2>Media Filters &amp; Folder Organization</h2>
+              <p class="muted">Control download speed concurrency, folder structure, EXIF/XMP metadata, and macOS Sleep Guard.</p>
+            </div>
+            <button class="btn primary" id="btnSaveFilters">Save Rules</button>
+          </div>
 
         <div class="two-col">
           <div class="card">
@@ -634,21 +563,21 @@
             </div>
           </div>
         </div>
-      </section>
+        </div> <!-- /pane-filters -->
 
-      <!-- TAB 5: VERIFICATION & REPORTS -->
-      <section class="tab-panel" id="tab-verify">
-        <header class="page-head">
-          <div>
-            <h1>Integrity Verification &amp; Reports</h1>
-            <p class="muted">Verify backed-up files on disk with size &amp; SHA-256 checksums, retry failures, and export reports.</p>
+        <!-- SETTINGS PANE: VERIFY & REPORTS -->
+        <div class="settings-pane" id="pane-verify">
+          <div class="pane-head">
+            <div>
+              <h2>Integrity Verification &amp; Reports</h2>
+              <p class="muted">Verify backed-up files on disk with size &amp; SHA-256 checksums, retry failures, and export reports.</p>
+            </div>
+            <div class="btn-group">
+              <button class="btn secondary" id="btnExportCsv">Export CSV Report</button>
+              <button class="btn secondary" id="btnExportJson">Export JSON Manifest</button>
+              <button class="btn primary" id="btnRunAudit">Run Integrity Audit</button>
+            </div>
           </div>
-          <div class="btn-group">
-            <button class="btn secondary" id="btnExportCsv">Export CSV Report</button>
-            <button class="btn secondary" id="btnExportJson">Export JSON Manifest</button>
-            <button class="btn primary" id="btnRunAudit">Run Integrity Audit</button>
-          </div>
-        </header>
 
         <div class="audit-kpis" id="auditKpis">
           <div class="card kpi-card"><div class="kpi-title">Checked</div><div class="kpi-val mono-num" id="audTotal">—</div></div>
@@ -681,16 +610,16 @@
             </div>
           </div>
         </div>
-      </section>
+        </div> <!-- /pane-verify -->
 
-      <!-- TAB 6: GALLERY & SPACE SAVER -->
-      <section class="tab-panel" id="tab-gallery">
-        <header class="page-head">
-          <div>
-            <h1>Backed-Up Gallery &amp; Safe iCloud Space Saver</h1>
-            <p class="muted">Browse verified local photos/videos directly from your drive, or safely prune old backed-up items from iCloud.</p>
+        <!-- SETTINGS PANE: GALLERY & SPACE SAVER -->
+        <div class="settings-pane" id="pane-gallery">
+          <div class="pane-head">
+            <div>
+              <h2>Backed-Up Gallery &amp; Safe iCloud Space Saver</h2>
+              <p class="muted">Browse verified local photos/videos directly from your drive, or safely prune old backed-up items from iCloud.</p>
+            </div>
           </div>
-        </header>
 
         <div class="card">
           <div class="card-head">
@@ -737,17 +666,17 @@
             </div>
           </div>
         </div>
-      </section>
+        </div> <!-- /pane-gallery -->
 
-      <!-- TAB 7: AUTOMATION -->
-      <section class="tab-panel" id="tab-automation">
-        <header class="page-head">
-          <div>
-            <h1>Auto-Backup &amp; Drive Plug-in Triggers</h1>
-            <p class="muted">Install a macOS LaunchAgent to automatically back up on a schedule or when your external drive connects.</p>
+        <!-- SETTINGS PANE: AUTOMATION -->
+        <div class="settings-pane" id="pane-automation">
+          <div class="pane-head">
+            <div>
+              <h2>Auto-Backup &amp; Drive Plug-in Triggers</h2>
+              <p class="muted">Install a macOS LaunchAgent to automatically back up on a schedule or when your external drive connects.</p>
+            </div>
+            <button class="btn primary" id="btnSaveAutomation">Save Automation</button>
           </div>
-          <button class="btn primary" id="btnSaveAutomation">Save Automation</button>
-        </header>
 
         <div class="two-col">
           <div class="card">
@@ -791,7 +720,8 @@
             <div class="log-box" id="autoLogBox"></div>
           </div>
         </div>
-      </section>
+        </div> <!-- /pane-automation -->
+      </section> <!-- /tab-settings -->
     </main>
   </div>
 

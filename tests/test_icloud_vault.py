@@ -807,15 +807,17 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Downloader")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.6.0")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.7.0")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
 
-        # Verify Apple HIG native window/menu features, Home redesign, & UI accessibility rules
+        # Verify Apple HIG native window/menu features, single-page Home/Settings, & UI accessibility
         html = (SRC_DIR / "ui" / "index.html").read_text(encoding="utf-8")
         self.assertIn("<h1>Home</h1>", html)
+        self.assertIn('id="tab-settings"', html)
         self.assertIn("btnEditLayout", html)
         self.assertIn("curFilePhaseLine", html)
         self.assertIn("Current File Transferring", html)
+        self.assertNotIn('<aside class="sidebar"', html)
         native_js = (SRC_DIR / "native" / "app_window.js").read_text(encoding="utf-8")
         self.assertIn("setFrameAutosaveName", native_js)
         self.assertIn("openSettingsTab:", native_js)

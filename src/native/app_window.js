@@ -263,6 +263,12 @@ function ensureRegisteredSubclass() {
           evalInWebView("window.__pickDestination && window.__pickDestination();");
         },
       },
+      "validateMenuItem:": {
+        types: ["bool", ["id"]],
+        implementation: function () {
+          return true;
+        },
+      },
     },
   });
   isRegistered = true;
@@ -280,12 +286,14 @@ function ensureMenus(handler) {
   if (mainMenu.numberOfItems > 0) {
     var appSubmenu = mainMenu.itemAtIndex(0).submenu;
     if (isPresent(appSubmenu) && !isPresent(appSubmenu.itemWithTitle("Settings…"))) {
+      appSubmenu.autoenablesItems = false;
       var settingsItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
         "Settings…",
         "openSettingsTab:",
         ","
       );
       settingsItem.target = handler;
+      settingsItem.enabled = true;
       var insertIdx = Math.min(2, appSubmenu.numberOfItems);
       appSubmenu.insertItemAtIndex($.NSMenuItem.separatorItem, insertIdx);
       appSubmenu.insertItemAtIndex(settingsItem, insertIdx + 1);
@@ -295,12 +303,14 @@ function ensureMenus(handler) {
   if (!isPresent(mainMenu.itemWithTitle("File"))) {
     var fileMenuItem = $.NSMenuItem.alloc.init;
     var fileMenu = $.NSMenu.alloc.initWithTitle("File");
+    fileMenu.autoenablesItems = false;
     var destItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
       "Choose Destination…",
       "chooseDestination:",
       "o"
     );
     destItem.target = handler;
+    destItem.enabled = true;
     fileMenu.addItem(destItem);
     fileMenu.addItem($.NSMenuItem.separatorItem);
     fileMenu.addItemWithTitleActionKeyEquivalent("Close Window", "performClose:", "w");
@@ -326,11 +336,13 @@ function ensureMenus(handler) {
     var viewMenuItem = $.NSMenuItem.alloc.init;
     var viewMenu = $.NSMenu.alloc.initWithTitle("View");
     var reloadItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
-      "Reload Dashboard",
+      "Reload Home",
       "reloadPage:",
       "r"
     );
+    viewMenu.autoenablesItems = false;
     reloadItem.target = handler;
+    reloadItem.enabled = true;
     viewMenu.addItem(reloadItem);
     viewMenu.addItemWithTitleActionKeyEquivalent("Enter Full Screen", "toggleFullScreen:", "f");
     viewMenuItem.submenu = viewMenu;
