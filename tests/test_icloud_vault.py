@@ -703,8 +703,26 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.4.1")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.4.2")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
+
+        # Verify Apple HIG native window/menu features & UI accessibility rules
+        native_js = (SRC_DIR / "native" / "app_window.js").read_text(encoding="utf-8")
+        self.assertIn("setFrameAutosaveName", native_js)
+        self.assertIn("openSettingsTab:", native_js)
+        self.assertIn('"Window"', native_js)
+        self.assertIn('"File"', native_js)
+
+        css = (SRC_DIR / "ui" / "styles.css").read_text(encoding="utf-8")
+        self.assertIn(":focus-visible", css)
+        self.assertIn("prefers-reduced-motion", css)
+        self.assertIn("prefers-reduced-transparency", css)
+        self.assertIn("--error-text: #991b1b", css)
+
+        ui_js = (SRC_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("window.__openSettingsTab", ui_js)
+        self.assertIn("ArrowLeft", ui_js)
+        self.assertFalse(any(ord(ch) >= 0x2600 for ch in css))
         cs = subprocess.run(
             ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],
             capture_output=True,

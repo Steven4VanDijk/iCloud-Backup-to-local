@@ -251,6 +251,18 @@ function ensureRegisteredSubclass() {
           }
         },
       },
+      "openSettingsTab:": {
+        types: ["void", ["id"]],
+        implementation: function () {
+          evalInWebView("window.__openSettingsTab && window.__openSettingsTab();");
+        },
+      },
+      "chooseDestination:": {
+        types: ["void", ["id"]],
+        implementation: function () {
+          evalInWebView("window.__pickDestination && window.__pickDestination();");
+        },
+      },
     },
   });
   isRegistered = true;
@@ -262,6 +274,38 @@ function ensureMenus(handler) {
   if (!isPresent(mainMenu)) {
     mainMenu = $.NSMenu.alloc.init;
     app.mainMenu = mainMenu;
+  }
+
+  // App menu: add Settings… (Cmd+,) following macOS HIG
+  if (mainMenu.numberOfItems > 0) {
+    var appSubmenu = mainMenu.itemAtIndex(0).submenu;
+    if (isPresent(appSubmenu) && !isPresent(appSubmenu.itemWithTitle("Settings…"))) {
+      var settingsItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
+        "Settings…",
+        "openSettingsTab:",
+        ","
+      );
+      settingsItem.target = handler;
+      var insertIdx = Math.min(2, appSubmenu.numberOfItems);
+      appSubmenu.insertItemAtIndex($.NSMenuItem.separatorItem, insertIdx);
+      appSubmenu.insertItemAtIndex(settingsItem, insertIdx + 1);
+    }
+  }
+
+  if (!isPresent(mainMenu.itemWithTitle("File"))) {
+    var fileMenuItem = $.NSMenuItem.alloc.init;
+    var fileMenu = $.NSMenu.alloc.initWithTitle("File");
+    var destItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
+      "Choose Destination…",
+      "chooseDestination:",
+      "o"
+    );
+    destItem.target = handler;
+    fileMenu.addItem(destItem);
+    fileMenu.addItem($.NSMenuItem.separatorItem);
+    fileMenu.addItemWithTitleActionKeyEquivalent("Close Window", "performClose:", "w");
+    fileMenuItem.submenu = fileMenu;
+    mainMenu.addItem(fileMenuItem);
   }
 
   if (!isPresent(mainMenu.itemWithTitle("Edit"))) {
@@ -291,6 +335,15 @@ function ensureMenus(handler) {
     viewMenu.addItemWithTitleActionKeyEquivalent("Enter Full Screen", "toggleFullScreen:", "f");
     viewMenuItem.submenu = viewMenu;
     mainMenu.addItem(viewMenuItem);
+  }
+
+  if (!isPresent(mainMenu.itemWithTitle("Window"))) {
+    var winMenuItem = $.NSMenuItem.alloc.init;
+    var winMenu = $.NSMenu.alloc.initWithTitle("Window");
+    winMenu.addItemWithTitleActionKeyEquivalent("Minimize", "performMiniaturize:", "m");
+    winMenu.addItemWithTitleActionKeyEquivalent("Zoom", "performZoom:", "");
+    winMenuItem.submenu = winMenu;
+    mainMenu.addItem(winMenuItem);
   }
 }
 
@@ -333,6 +386,8 @@ function openMainWindow() {
   );
   mainWindow.title = "iCloud Vault — Photos & Videos Backup";
   mainWindow.minSize = $.NSMakeSize(480, 480);
+  mainWindow.titlebarAppearsTransparent = true;
+  mainWindow.setFrameAutosaveName("ICloudVaultMainWindow");
   mainWindow.delegate = handler;
   mainWindow.collectionBehavior = $.NSWindowCollectionBehaviorFullScreenPrimary;
 

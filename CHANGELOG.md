@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.4.2 (2026-12-04)
+- **Apple HIG Native macOS Polish**: Added window frame autosave (`ICloudVaultMainWindow`), transparent unified titlebar, standard macOS `File` (`Choose Destination…` `⌘O`, `Close Window` `⌘W`), `Window` (`Minimize` `⌘M`, `Zoom`), and `Settings…` (`⌘,`) menus in `app_window.js`.
+- **Translucent Functional Layer & Accessibility**: Added translucent sidebar/toast/modal surfaces with `prefers-reduced-transparency` and `prefers-reduced-motion` fallbacks, fixed Light Mode error alert contrast (`#991b1b`), added `:focus-visible` keyboard rings, made drive/gallery cards keyboard-activatable, and added `Escape` / `ArrowLeft` / `ArrowRight` navigation in the Gallery lightbox.
+- **Installed Skills**: Added `apple-design`, `frontend-design`, and `webapp-testing` skills under `.agents/skills/`.
+
 ## v1.4.1 (2026-12-04)
 - **Automatic Device Type & Speed Detection (`auto_tune_drive`)**: Automatically classifies plugged-in internal and external drives (`Internal SSD`, `External SSD`, `External USB HDD`, `External Slow USB / SD`, `Network Share`) via `diskutil` hardware metadata (`BusProtocol`, `SolidState`, `ParentWholeDisk`) plus a fast 8 MB sequential speed probe, and selects the optimal parallel stream count (`2` / `4` / `6` / `8`).
 - **Auto-Tune UI & API**: Added `POST /api/storage/auto-tune`, automatic tuning when switching destination drives or starting a backup, an **Auto-Detect Drive Type & Speed** toggle with live status badge, and per-drive hardware/recommended-stream pills in **Drives & Storage**.

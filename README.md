@@ -1,6 +1,6 @@
 # iCloud Vault
 
-**iCloud Vault** is a native macOS `.app` (`v1.4.1`) for backing up photos and videos directly from iCloud to internal or external storage drives, featuring real-time throughput telemetry, auto-tuned streaming multi-stream downloads, integrity verification, an in-app gallery, and `LaunchAgent` automation.
+**iCloud Vault** is a native macOS `.app` (`v1.4.2`) for backing up photos and videos directly from iCloud to internal or external storage drives, featuring real-time throughput telemetry, auto-tuned streaming multi-stream downloads, integrity verification, an in-app gallery, and `LaunchAgent` automation.
 
 ## Features
 

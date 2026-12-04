@@ -167,6 +167,9 @@
     if (res && res.ok) showToast(`Report saved to ${res.path}`);
   };
 
+  window.__openSettingsTab = () => switchTab("filters");
+  window.__pickDestination = () => pickFolder();
+
   function pickFolder() {
     if (!postNative({ action: "pickFolder", currentPath: state.settings.target_dir || "/Volumes" })) {
       switchTab("storage");
@@ -401,7 +404,7 @@
       .map((d) => {
         const selected = activeTarget === d.suggested_path || activeTarget.startsWith(d.mount_point === "/" ? "/Users" : d.mount_point);
         return `
-        <div class="card drive-card ${selected ? "selected" : ""}" data-path="${esc(d.suggested_path)}">
+        <div class="card drive-card ${selected ? "selected" : ""}" tabindex="0" role="button" aria-label="Select ${esc(d.volume_name)}" data-path="${esc(d.suggested_path)}">
           <div class="card-head">
             <div>
               <span class="drive-pill">${esc(d.device_type || d.kind)} • ${esc(d.protocol)} • ${esc(d.recommended_concurrency || 4)} streams</span>
@@ -421,6 +424,15 @@
         </div>`;
       })
       .join("");
+
+    grid.querySelectorAll(".drive-card").forEach((card) => {
+      card.addEventListener("keydown", async (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          await window.__onNativeFolderPicked(card.dataset.path);
+        }
+      });
+    });
 
     grid.querySelectorAll(".use-drive-btn").forEach((btn) => {
       btn.addEventListener("click", async (e) => {
@@ -668,7 +680,7 @@
       ? items
           .map(
             (it) => `
-          <div class="gal-item" data-rel="${esc(it.rel_path)}" data-full="${esc(it.full_path)}" data-type="${esc(it.media_type)}" data-size="${it.size_bytes}" data-sha="${esc(it.sha256)}">
+          <div class="gal-item" tabindex="0" role="button" aria-label="Preview ${esc(it.filename)}" data-rel="${esc(it.rel_path)}" data-full="${esc(it.full_path)}" data-type="${esc(it.media_type)}" data-size="${it.size_bytes}" data-sha="${esc(it.sha256)}">
             <img loading="lazy" src="${authedUrl(`/api/gallery/thumb?path=${encodeURIComponent(it.rel_path)}`)}" alt="${esc(it.filename)}" />
             <span class="gal-badge">${it.media_type === "video" ? "VIDEO" : it.media_type === "live" ? "LIVE" : "IMG"}</span>
             <div class="gal-cap">${esc(it.filename)}</div>
@@ -677,19 +689,33 @@
           .join("")
       : `<div class="muted small" style="padding:18px">No backed-up media found in destination yet.</div>`;
 
-    $("galleryGrid").querySelectorAll(".gal-item").forEach((card) => {
-      card.addEventListener("click", () => {
-        state.modalItemPath = card.dataset.full;
-        const rel = card.dataset.rel;
-        const mtype = card.dataset.type;
-        const url = authedUrl(`/api/gallery/media?path=${encodeURIComponent(rel)}`);
-        $("modalTitle").textContent = rel;
-        $("modalMeta").textContent = `${fmtBytes(card.dataset.size)}${card.dataset.sha ? " • SHA-256: " + card.dataset.sha.slice(0, 16) + "…" : ""}`;
-        $("modalMediaBody").innerHTML =
-          mtype === "photo"
-            ? `<img src="${url}" alt="${esc(rel)}" />`
-            : `<video src="${url}" controls autoplay playsinline></video>`;
-        $("mediaModal").classList.remove("hidden");
+    const galleryCards = Array.from($("galleryGrid").querySelectorAll(".gal-item"));
+    const openGalleryIndex = (idx) => {
+      const card = galleryCards[idx];
+      if (!card) return;
+      state.modalIndex = idx;
+      state.modalItemPath = card.dataset.full;
+      const rel = card.dataset.rel;
+      const mtype = card.dataset.type;
+      const url = authedUrl(`/api/gallery/media?path=${encodeURIComponent(rel)}`);
+      $("modalTitle").textContent = rel;
+      $("modalMeta").textContent = `${fmtBytes(card.dataset.size)}${card.dataset.sha ? " • SHA-256: " + card.dataset.sha.slice(0, 16) + "…" : ""}`;
+      $("modalMediaBody").innerHTML =
+        mtype === "photo"
+          ? `<img src="${url}" alt="${esc(rel)}" />`
+          : `<video src="${url}" controls autoplay playsinline></video>`;
+      $("mediaModal").classList.remove("hidden");
+    };
+    state._openGalleryIndex = openGalleryIndex;
+    state._galleryCardsLen = galleryCards.length;
+
+    galleryCards.forEach((card, idx) => {
+      card.addEventListener("click", () => openGalleryIndex(idx));
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openGalleryIndex(idx);
+        }
       });
     });
   }
@@ -1065,9 +1091,23 @@
     $("gallerySearch").addEventListener("keydown", (e) => {
       if (e.key === "Enter") loadGallery();
     });
-    $("btnCloseModal").addEventListener("click", () => {
+    const closeModal = () => {
       $("mediaModal").classList.add("hidden");
       $("modalMediaBody").innerHTML = "";
+    };
+    $("btnCloseModal").addEventListener("click", closeModal);
+    $("mediaModal").addEventListener("click", (e) => {
+      if (e.target === $("mediaModal")) closeModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if ($("mediaModal").classList.contains("hidden")) return;
+      if (e.key === "Escape") {
+        closeModal();
+      } else if (e.key === "ArrowLeft" && state._openGalleryIndex && state.modalIndex > 0) {
+        state._openGalleryIndex(state.modalIndex - 1);
+      } else if (e.key === "ArrowRight" && state._openGalleryIndex && state.modalIndex + 1 < (state._galleryCardsLen || 0)) {
+        state._openGalleryIndex(state.modalIndex + 1);
+      }
     });
     $("btnRevealFinder").addEventListener("click", () => {
       if (!postNative({ action: "revealInFinder", path: state.modalItemPath })) {
