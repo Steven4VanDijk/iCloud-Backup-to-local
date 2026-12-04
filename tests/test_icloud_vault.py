@@ -589,7 +589,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.3.0")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.3.1")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
         cs = subprocess.run(
             ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],

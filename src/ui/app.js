@@ -21,6 +21,7 @@
     spacePlan: null,
     modalItemPath: "",
     selectedSmsDeviceId: null,
+    addingProfile: false,
     pollTimer: null,
   };
 
@@ -510,9 +511,13 @@
       state.selectedSmsDeviceId = null;
     }
 
-    // Saved profiles card: only show when 1+ accounts exist
+    // Saved profiles card at top when signed in or profiles exist; hide Sign-In card unless adding profile
     const accts = state.accounts || [];
-    $("savedAccountsCard").classList.toggle("hidden", accts.length === 0);
+    const showSaved = accts.length > 0;
+    $("savedAccountsCard").classList.toggle("hidden", !showSaved);
+    const hideSignIn = Boolean(auth.authenticated) && !state.addingProfile;
+    $("signInCard").classList.toggle("hidden", hideSignIn);
+    $("btnCancelAddProfile").classList.toggle("hidden", !state.addingProfile || !auth.authenticated);
     const acctsSig = JSON.stringify(accts.map((a) => [a.id, a.is_active, a.apple_id, a.label]));
     if ($("accountsListBox").dataset.sig === acctsSig) return;
     $("accountsListBox").dataset.sig = acctsSig;
@@ -801,6 +806,21 @@
     $("btnSaveTargetDir").addEventListener("click", () => window.__onNativeFolderPicked($("inputTargetDir").value));
 
     // Account & 2FA
+    $("btnShowAddProfile").addEventListener("click", () => {
+      state.addingProfile = true;
+      $("acctLabel").value = "";
+      $("acctAppleId").value = "";
+      $("acctPassword").value = "";
+      $("authFeedback").textContent = "";
+      renderAuthAndAccounts();
+      setTimeout(() => $("acctLabel").focus(), 40);
+    });
+
+    $("btnCancelAddProfile").addEventListener("click", () => {
+      state.addingProfile = false;
+      renderAuthAndAccounts();
+    });
+
     $("btnSignIn").addEventListener("click", async () => {
       const fb = $("authFeedback");
       fb.textContent = "Connecting to iCloud…";
@@ -820,6 +840,7 @@
         state.accounts = res.accounts || [];
         state.auth = res;
         $("acctPassword").value = "";
+        if (res.authenticated) state.addingProfile = false;
         renderAuthAndAccounts();
         fb.textContent = res.authenticated
           ? "Signed in securely!"
@@ -840,12 +861,13 @@
         });
         state.accounts = res.accounts || state.accounts;
         state.auth = res;
-        renderAuthAndAccounts();
         if (res.authenticated) {
+          state.addingProfile = false;
           $("mfaCodeInput").value = "";
           state.selectedSmsDeviceId = null;
           showToast("Two-Factor Authentication verified!");
         }
+        renderAuthAndAccounts();
       } catch (err) {
         $("mfaErrorBox").textContent = err.message;
       }

@@ -27,7 +27,7 @@
             </svg>
           </div>
           <div>
-            <div class="brand-name">iCloud Vault <span class="muted small">v1.3.0</span></div>
+            <div class="brand-name">iCloud Vault <span class="muted small">v1.3.1</span></div>
             <div class="brand-sub">macOS Photo &amp; Video Backup</div>
           </div>
         </div>
@@ -407,9 +407,25 @@
         </header>
 
         <div class="signin-wrap">
-          <div class="card">
+          <!-- Saved Profiles: shown at the top when signed in -->
+          <div class="card hidden" id="savedAccountsCard">
+            <div class="card-head">
+              <h3>Saved Profiles</h3>
+              <button type="button" class="btn primary small-btn" id="btnShowAddProfile">
+                <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19"/>
+                  <line x1="5" y1="12" x2="19" y2="12"/>
+                </svg>
+                <span>Add Profile</span>
+              </button>
+            </div>
+            <div id="accountsListBox" class="stack-list"></div>
+          </div>
+
+          <div class="card mt-md" id="signInCard">
             <div class="card-head">
               <h3>iCloud Account</h3>
+              <button type="button" class="btn secondary small-btn hidden" id="btnCancelAddProfile">Cancel</button>
             </div>
             <div class="form-stack">
               <label>Profile Name
@@ -439,12 +455,6 @@
             </div>
             <div id="mfaDevicesBox" class="mt-sm"></div>
             <div id="mfaErrorBox" class="small error-text mt-sm"></div>
-          </div>
-
-          <!-- Saved Profiles: hidden until at least one profile exists -->
-          <div class="card hidden mt-md" id="savedAccountsCard">
-            <div class="card-head"><h3>Saved Profiles</h3></div>
-            <div id="accountsListBox" class="stack-list"></div>
           </div>
         </div>
       </section>

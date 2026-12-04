@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.3.1 (2026-12-04)
+- Moved **Saved Profiles** to the top of the Account page when signed in, collapsed the Sign-In form automatically once authenticated, and added an **Add Profile** button (`+ Add Profile`) to sign in additional Apple ID accounts.
+
 ## v1.3.0 (2026-12-04)
 - **Up to 10x faster backup & scanning**: Added concurrent multi-stream downloads (`ThreadPoolExecutor`, 8 parallel streams by default, configurable 1–12), thread-local pooled HTTP keep-alive sessions bypassing `PyiCloudSession` per-file disk rewrites, 256 KB stream buffers, lock-guarded `410 Gone` refreshes, and bulk SQLite batch upserts (`WAL` + `synchronous=NORMAL`).
 - **Customizable Live Backup View**: Added "Customize View" panel to toggle individual Live Backup cards/widgets and adjust parallel stream concurrency.
