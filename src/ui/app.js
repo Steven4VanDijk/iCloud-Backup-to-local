@@ -252,12 +252,18 @@
     $("btnCancelBackup").classList.toggle("hidden", !busy);
 
     // Ring & hero progress
+    const scanning = Boolean(t.streaming_scan_active);
     const circ = 314.159;
     $("heroRingFg").style.strokeDashoffset = String(circ * (1 - Math.min(100, pct) / 100));
     $("heroPct").textContent = `${pct.toFixed(1)}%`;
+    if ($("heroRingSub")) $("heroRingSub").textContent = scanning ? "SCANNING" : "COMPLETE";
     $("heroLinearBar").style.width = `${Math.min(100, pct)}%`;
-    $("heroItems").textContent = `${t.completed_items || 0} / ${t.total_items || 0}`;
-    $("heroBytes").textContent = `${fmtBytes(t.downloaded_bytes)} / ${fmtBytes(t.download_target_bytes)}`;
+    $("heroItems").textContent = scanning
+      ? `${t.completed_items || 0} / ${t.total_items || 0}+ (scanning ${t.scanned_library_assets || 0}/${t.library_total_items || 0})`
+      : `${t.completed_items || 0} / ${t.total_items || 0}`;
+    $("heroBytes").textContent = scanning
+      ? `${fmtBytes(t.downloaded_bytes)} / ${fmtBytes(t.download_target_bytes)}+ (scanning…)`
+      : `${fmtBytes(t.downloaded_bytes)} / ${fmtBytes(t.download_target_bytes)}`;
     $("heroBreakdown").textContent = `${t.downloaded_items || 0} / ${t.skipped_items || 0} / ${t.failed_items || 0}`;
 
     // Network & Disk KPIs
@@ -274,13 +280,25 @@
 
     // Time KPIs
     $("kpiElapsed").textContent = fmtDuration(t.elapsed_seconds);
-    $("kpiEta").textContent = t.eta_seconds != null ? fmtDuration(t.eta_seconds) : (st === "running" ? "Calculating…" : "--:--:--");
-    if ($("kpiEtaSec")) {
-      if (t.eta_seconds != null) {
-        const secs = Math.max(0, Math.round(Number(t.eta_seconds))).toLocaleString();
-        $("kpiEtaSec").textContent = t.streaming_scan_active ? `${secs}s • Scanning…` : `${secs}s left`;
-      } else {
-        $("kpiEtaSec").textContent = st === "running" ? "Scanning sample…" : "—";
+    if (scanning) {
+      $("kpiEta").textContent = "Scanning…";
+      if ($("kpiEtaSec")) {
+        if (t.scan_eta_seconds != null) {
+          const sEta = Math.max(0, Math.round(Number(t.scan_eta_seconds))).toLocaleString();
+          $("kpiEtaSec").textContent = `Exact ETA in ~${sEta}s (${t.scanned_library_assets || 0}/${t.library_total_items || 0})`;
+        } else {
+          $("kpiEtaSec").textContent = `Finalizing totals (${t.scanned_library_assets || 0}/${t.library_total_items || 0})…`;
+        }
+      }
+    } else {
+      $("kpiEta").textContent = t.eta_seconds != null ? fmtDuration(t.eta_seconds) : (st === "running" ? "Calculating…" : "--:--:--");
+      if ($("kpiEtaSec")) {
+        if (t.eta_seconds != null) {
+          const secs = Math.max(0, Math.round(Number(t.eta_seconds))).toLocaleString();
+          $("kpiEtaSec").textContent = `${secs}s left`;
+        } else {
+          $("kpiEtaSec").textContent = st === "running" ? "Measuring speed…" : "—";
+        }
       }
     }
     const bw = Number(state.settings.bandwidth_limit_mbps || 0);

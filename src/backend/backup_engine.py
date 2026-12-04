@@ -1501,8 +1501,10 @@ class BackupEngine:
             f"Streaming scan & backup ({concurrency} parallel streams) to {storage['volume_name']}...",
         )
 
-        # Bounded backpressure keeps queued download URLs fresh (<60s old) across large libraries
-        task_queue: queue.Queue[Optional[Dict[str, Any]]] = queue.Queue(maxsize=max(32, concurrency * 8))
+        # Unbounded metadata queue lets CloudKit scanning finish at full speed
+        # without stalling behind slow external HDD writes; stale URLs batch-refresh cleanly.
+        task_queue: queue.Queue[Optional[Dict[str, Any]]] = queue.Queue()
+        all_tasks: List[Dict[str, Any]] = []
         stop_producer = threading.Event()
         producer_error: List[Exception] = []
         counts = self._empty_scan_counts()
@@ -1617,6 +1619,8 @@ class BackupEngine:
 
                         for t in res["new_tasks"]:
                             t["_cp_key"] = (lib_idx, rank_0)
+                            t["_task_list_idx"] = len(all_tasks)
+                            all_tasks.append(t)
                             if len(preview_items) < 200:
                                 preview_items.append(
                                     {
@@ -1727,19 +1731,20 @@ class BackupEngine:
                             producer_done = True
                             break
                         submitted_idx += 1
+                        task_idx = int(item.get("_task_list_idx", submitted_idx - 1)) + 1
                         fut = pool.submit(
                             self._execute_single_task,
                             acct=acct,
                             icloud=icloud,
                             task=item,
-                            idx=submitted_idx,
+                            idx=task_idx,
                             total=0,
                             expected_dev=expected_dev,
                             expected_mount=expected_mount,
                             set_exif=set_exif,
                             write_xmp=write_xmp,
                             source_album=item.get("source_album") or source_album_default,
-                            tasks=None,
+                            tasks=all_tasks,
                             raw_policy=raw_policy,
                         )
                         fut_to_cp[fut] = item.get("_cp_key")

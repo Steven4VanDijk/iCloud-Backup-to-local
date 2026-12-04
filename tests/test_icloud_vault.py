@@ -238,6 +238,26 @@ class ICloudVaultTests(unittest.TestCase):
         snap3 = t.snapshot()
         self.assertLessEqual(snap3["eta_seconds"], snap1["eta_seconds"] - 1.0)
 
+        # Verify scan-phase honesty vs exact finalized totals
+        t2 = TelemetryTracker()
+        t2.streaming_scan_active = True
+        t2.library_total_items = 1000
+        t2.scanned_library_assets = 250
+        t2.download_target_bytes = 5_000_000
+        t2.set_state("running", "Streaming")
+        t2.add_network_bytes(1_000_000)
+        snap_scan = t2.snapshot()
+        self.assertFalse(snap_scan["totals_exact"])
+        self.assertIsNone(snap_scan["eta_seconds"])
+        self.assertAlmostEqual(snap_scan["progress_percent"], 25.0, delta=0.1)
+
+        t2.streaming_scan_active = False
+        t2._eta_ema_bytes_s = 1_000_000.0
+        snap_exact = t2.snapshot()
+        self.assertTrue(snap_exact["totals_exact"])
+        self.assertAlmostEqual(snap_exact["progress_percent"], 20.0, delta=0.1)
+        self.assertIsNotNone(snap_exact["eta_seconds"])
+
         t.set_state("paused", "Paused")
         e_paused = t.snapshot()["elapsed_seconds"]
         time.sleep(0.15)
@@ -787,7 +807,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.4.4")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.5.0")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
 
         # Verify Apple HIG native window/menu features & UI accessibility rules

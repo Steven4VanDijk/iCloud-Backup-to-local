@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.5.0 (2026-12-04)
+- **Unblocked Fast CloudKit Metadata Scan + Honest Exact Totals**: Decoupled `_run_streaming_backup`'s CloudKit scanner from slow external USB disk writes (`all_tasks` + batch `410 Gone` refresh every 160 items) so scanning finishes as fast as CloudKit allows instead of staying blocked for hours behind downloads.
+- **No More Fake Guesses During Scan**: While `streaming_scan_active` is `true`, the UI displays real scan progress (`SCANNING` ring %, `scanned / library_total` count, `+ (scanning…)` on bytes) and `scan_eta_seconds` (`Exact ETA in ~Xs`). The instant scanning finishes, **Complete %**, **Total Data Size**, and **Estimated Left** switch to 100% exact figures counting down 1 second at a time.
+
 ## v1.4.4 (2026-12-04)
 - **Live 1-Second ETA Countdown & Scan-Phase Estimation**: Reworked `_compute_eta_seconds` in `telemetry.py` to count down smoothly 1 second at a time between 10-second model re-anchors (clamped to ±4% during scanning and ±20% when scan finishes), wait for at least 150 scanned items before locking initial streaming ETA, estimate scan-only ETA when skipped items dominate, and display exact remaining seconds (`#kpiEtaSec`) below `HH:MM:SS` in **Live Backup**.
 
