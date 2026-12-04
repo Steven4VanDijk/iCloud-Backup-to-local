@@ -148,7 +148,7 @@
       state.settings = res.settings;
       state.storage = res.storage;
       $("inputTargetDir").value = chosenPath;
-      hydrateSettings();
+      hydrateSettingsForms();
       renderStorageBar();
       renderDrives();
       if (res.auto_tune) {
@@ -812,7 +812,7 @@
         const res = await api("/api/storage/auto-tune", { method: "POST", body: { force: true } });
         state.settings = res.settings;
         state.storage = res.storage;
-        hydrateSettings();
+        hydrateSettingsForms();
         const p = res.profile;
         const spd = p.write_mbytes_s != null ? ` (${p.write_mbytes_s} MB/s write)` : "";
         const msg = `${p.volume_name}: ${p.device_type}${spd} -> ${p.recommended_concurrency} parallel streams`;
@@ -830,7 +830,7 @@
         body: { download_concurrency: val, auto_tune_concurrency: false },
       });
       state.settings = res.settings;
-      hydrateSettings();
+      hydrateSettingsForms();
       showToast(`Manual override: ${val} parallel streams.`);
     });
 
@@ -840,7 +840,7 @@
       } else {
         const res = await api("/api/settings", { method: "POST", body: { auto_tune_concurrency: false } });
         state.settings = res.settings;
-        hydrateSettings();
+        hydrateSettingsForms();
         showToast("Auto-detect disabled (manual stream selection).");
       }
     };
@@ -1067,7 +1067,7 @@
         },
       });
       state.settings = res.settings;
-      hydrateSettings();
+      hydrateSettingsForms();
       showToast("Backup rules saved.");
     });
 
