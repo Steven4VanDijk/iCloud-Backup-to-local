@@ -168,7 +168,7 @@ function startBackendServer() {
 
 function evalInWebView(jsCode) {
   if (!mainWebView) return;
-  mainWebView.evaluateJavaScriptCompletionHandler(jsCode, $());
+  mainWebView.evaluateJavaScriptCompletionHandler(jsCode, null);
 }
 
 function handleNativeMessage(msg) {

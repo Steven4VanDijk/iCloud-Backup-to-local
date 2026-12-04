@@ -823,6 +823,7 @@ class ICloudVaultTests(unittest.TestCase):
         self.assertIn("openSettingsTab:", native_js)
         self.assertIn('"Window"', native_js)
         self.assertIn('"File"', native_js)
+        self.assertIn("evaluateJavaScriptCompletionHandler(jsCode, null)", native_js)
 
         css = (SRC_DIR / "ui" / "styles.css").read_text(encoding="utf-8")
         self.assertIn(":focus-visible", css)
