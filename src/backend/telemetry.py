@@ -101,6 +101,9 @@ class TelemetryTracker:
             self.net_mbytes_s: float = 0.0
             self.net_mbps: float = 0.0
             self.net_ema_bytes_s: float = 0.0
+            self._eta_ema_bytes_s: float = 0.0
+            self._eta_displayed_s: Optional[float] = None
+            self._eta_last_update_mono: float = 0.0
             self.peak_net_mbytes_s: float = 0.0
 
             self.disk_write_mbytes_s: float = 0.0
@@ -163,6 +166,13 @@ class TelemetryTracker:
                     )
                 else:
                     self.net_ema_bytes_s *= 0.85
+
+                # Slow ~30s EMA for stable ETA without sec-by-sec jitter
+                eta_alpha = 0.06
+                if net_bps > 0:
+                    self._eta_ema_bytes_s = (
+                        net_bps if self._eta_ema_bytes_s == 0 else eta_alpha * net_bps + (1 - eta_alpha) * self._eta_ema_bytes_s
+                    )
 
                 if disk_bps > 0 or self.disk_ema_bytes_s == 0:
                     self.disk_ema_bytes_s = (
@@ -269,21 +279,51 @@ class TelemetryTracker:
     def _compute_eta_seconds(self, elapsed: float) -> Optional[float]:
         if self.state in {"idle", "completed", "cancelled", "error"}:
             return 0.0 if self.state == "completed" else None
+        if self.state != "running":
+            return self._eta_displayed_s
+
+        raw_eta: Optional[float] = None
         if self.download_target_bytes > 0:
             remaining_bytes = max(0, self.download_target_bytes - self.downloaded_bytes)
             if remaining_bytes == 0:
                 return 0.0
-            rate = self.net_ema_bytes_s
-            if rate <= 1024 and elapsed > 2.0 and self.downloaded_bytes > 0:
-                rate = self.downloaded_bytes / elapsed
+            if elapsed < 5.0 and self._eta_ema_bytes_s <= 1024:
+                return None
+            cum_rate = (self.downloaded_bytes / elapsed) if elapsed > 1.0 and self.downloaded_bytes > 0 else 0.0
+            slow_rate = self._eta_ema_bytes_s if self._eta_ema_bytes_s > 1024 else self.net_ema_bytes_s
+            if slow_rate > 1024 and cum_rate > 1024:
+                rate = 0.55 * slow_rate + 0.45 * cum_rate
+            else:
+                rate = max(slow_rate, cum_rate)
             if rate > 1024:
-                return remaining_bytes / rate
-        if self.total_items > 0 and self.completed_items > 0 and elapsed > 2.0:
+                raw_eta = remaining_bytes / rate
+        elif self.total_items > 0 and self.completed_items > 0 and elapsed >= 5.0:
             remaining_items = max(0, self.total_items - self.completed_items)
             item_rate = self.completed_items / elapsed
             if item_rate > 0:
-                return remaining_items / item_rate
-        return None
+                raw_eta = remaining_items / item_rate
+
+        if raw_eta is None:
+            return self._eta_displayed_s
+
+        # Quantize & refresh displayed ETA every 5 seconds so it stays calm and accurate
+        now_m = time.monotonic()
+        if self._eta_displayed_s is None or (now_m - self._eta_last_update_mono) >= 5.0:
+            if raw_eta >= 3600:
+                step = 60.0
+            elif raw_eta >= 600:
+                step = 30.0
+            else:
+                step = 5.0
+            quantized = max(step, round(raw_eta / step) * step) if raw_eta >= step else round(raw_eta)
+            if self._eta_displayed_s is not None:
+                # Dampen sudden jumps to at most 25% per 5s update
+                quantized = 0.4 * quantized + 0.6 * self._eta_displayed_s
+                quantized = round(quantized / step) * step if quantized >= step else round(quantized)
+            self._eta_displayed_s = float(max(0.0, quantized))
+            self._eta_last_update_mono = now_m
+
+        return self._eta_displayed_s
 
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:

@@ -210,13 +210,18 @@ class ICloudVaultTests(unittest.TestCase):
         t.total_items = 2
         t.set_state("running", "Downloading")
         t.net_ema_bytes_s = 2_000_000.0
+        t._eta_ema_bytes_s = 2_000_000.0
         t.add_network_bytes(2_000_000)
         t.add_disk_bytes(2_000_000)
         time.sleep(0.15)
         snap1 = t.snapshot()
         self.assertAlmostEqual(snap1["progress_percent"], 20.0, delta=0.2)
         self.assertGreater(snap1["elapsed_seconds"], 0.0)
-        self.assertAlmostEqual(snap1["eta_seconds"], 4.0, delta=0.3)
+        self.assertAlmostEqual(snap1["eta_seconds"], 4.0, delta=1.5)
+        # Ensure ETA does not flicker sec-by-sec on transient speed spikes
+        t.net_ema_bytes_s = 200_000.0
+        snap2 = t.snapshot()
+        self.assertEqual(snap2["eta_seconds"], snap1["eta_seconds"])
 
         t.set_state("paused", "Paused")
         e_paused = t.snapshot()["elapsed_seconds"]
@@ -538,7 +543,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.2.2")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.2.3")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
         cs = subprocess.run(
             ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],

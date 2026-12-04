@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.2.3 (2026-12-04)
+- Stabilized Estimated Remaining Time (ETA) in `TelemetryTracker`: blended 30s slow EWMA with cumulative session throughput, quantized intervals (`5s`/`30s`/`60s`), and 5-second damped refresh cadence so ETA remains accurate without fluctuating every second.
+
 ## v1.2.2 (2026-12-04)
 - Added **All Libraries (Personal + Shared)** (`__ALL__`) scope and set it as default so Shared Photo Library items are included alongside `PrimarySync` (resolving 30k vs 50k+ discrepancy when Shared Library is active).
 - Added per-library item counts in `list_libraries_and_albums`, per-library breakdown logging during scans, and automatic warning when `PrimarySync` is selected while a Shared Library has additional items.
