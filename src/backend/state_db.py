@@ -39,7 +39,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "prevent_sleep": True,
     "verify_checksum_after": True,
     "bandwidth_limit_mbps": 0.0,
-    "download_concurrency": 8,
+    "download_concurrency": 4,
     "sidebar_collapsed": False,
     "dashboard_widgets": {
         "progress": True,

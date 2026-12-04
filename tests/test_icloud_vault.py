@@ -29,7 +29,14 @@ from backend.backup_engine import BackupEngine, TokenBucketLimiter, _format_rela
 from backend.gallery_and_cleaner import GalleryAndCleaner
 from backend.server import create_app
 from backend.state_db import StateDB
-from backend.storage import benchmark_drive_speed, check_mount_intact, inspect_storage_path, list_storage_drives
+from backend.storage import (
+    _DISKUTIL_CACHE,
+    _diskutil_info,
+    benchmark_drive_speed,
+    check_mount_intact,
+    inspect_storage_path,
+    list_storage_drives,
+)
 from backend.telemetry import TelemetryTracker
 from pyicloud_ipd.item_type import AssetItemType
 from pyicloud_ipd.version_size import AssetVersionSize, LivePhotoVersionSize
@@ -577,6 +584,76 @@ class ICloudVaultTests(unittest.TestCase):
         for text in (html, js):
             self.assertFalse(any(ord(ch) >= 0x2600 for ch in text))
 
+    def test_streaming_backup_starts_before_scan_finishes_and_caches_diskutil(self) -> None:
+        t = TelemetryTracker()
+        t.start_sampler()
+        engine = BackupEngine(self.db, t)
+        acct = self.db.upsert_account("stream@icloud.com", label="StreamTest")
+        dt = datetime.datetime(2025, 8, 1, 10, 0, tzinfo=datetime.timezone.utc)
+        p0 = b"FIRST_ASSET_" * 200
+        p1 = b"EXISTING_ASSET_" * 150
+        p2 = b"SECOND_ASSET_" * 200
+
+        # Pre-populate one file locally to exercise os.scandir dir_cache skipping
+        existing_dir = self.backup_dir / "2025" / "08" / "01"
+        existing_dir.mkdir(parents=True, exist_ok=True)
+        (existing_dir / "IMG_EXIST.JPG").write_bytes(p1)
+
+        first_dl_called = threading.Event()
+        release_rest_of_scan = threading.Event()
+
+        class _SignalAsset(_FakePhotoAsset):
+            def download(self, _session, url: str, start: int = 0):
+                first_dl_called.set()
+                return super().download(_session, url, start=start)
+
+        class _SlowPagedAlbum:
+            def __len__(self) -> int:
+                return 3
+
+            def __iter__(self):
+                yield _SignalAsset("s-0", "IMG_FIRST.JPG", p0, dt, AssetItemType.IMAGE)
+                yield _FakePhotoAsset("s-1", "IMG_EXIST.JPG", p1, dt, AssetItemType.IMAGE)
+                release_rest_of_scan.wait(timeout=3.0)
+                yield _FakePhotoAsset("s-2", "IMG_SECOND.JPG", p2, dt, AssetItemType.IMAGE)
+
+        fake_icloud = _FakePyiCloudService([])
+        album = _SlowPagedAlbum()
+        fake_icloud.photos.private_libraries["PrimarySync"].all = album
+        fake_icloud.photos.all = album
+
+        try:
+            with patch.object(engine, "_ensure_icloud_session", return_value=(acct, fake_icloud)):
+                engine.start_backup(acct["id"], use_cached_plan=False)
+                # Item #0 MUST start downloading BEFORE the iterator unblocks for item #2
+                self.assertTrue(
+                    first_dl_called.wait(timeout=2.5),
+                    "Streaming backup did not start downloading before scan finished",
+                )
+                release_rest_of_scan.set()
+                while engine.is_busy():
+                    time.sleep(0.05)
+
+                snap = t.snapshot()
+                self.assertEqual(snap["state"], "completed")
+                self.assertEqual(snap["downloaded_items"], 2)
+                self.assertEqual(snap["skipped_items"], 1)
+                self.assertEqual(snap["failed_items"], 0)
+        finally:
+            release_rest_of_scan.set()
+            t.stop_sampler()
+
+        # Verify _diskutil_info 60s TTL cache prevents repeated subprocess calls per telemetry tick
+        _DISKUTIL_CACHE.clear()
+        fake_plist = plistlib.dumps({"VolumeName": "MockDisk", "Internal": False, "Writable": True})
+        fake_proc = subprocess.CompletedProcess(args=[], returncode=0, stdout=fake_plist, stderr=b"")
+        with patch("backend.storage.subprocess.run", return_value=fake_proc) as mock_run:
+            info1 = _diskutil_info(str(self.backup_dir))
+            info2 = _diskutil_info(str(self.backup_dir))
+            self.assertEqual(info1.get("VolumeName"), "MockDisk")
+            self.assertEqual(info2.get("VolumeName"), "MockDisk")
+            self.assertEqual(mock_run.call_count, 1)
+
     def test_app_bundle_validity(self) -> None:
         app_bundle = ROOT_DIR / "iCloud Vault.app"
         plist_path = app_bundle / "Contents" / "Info.plist"
@@ -589,7 +666,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.3.2")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.4.0")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
         cs = subprocess.run(
             ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],

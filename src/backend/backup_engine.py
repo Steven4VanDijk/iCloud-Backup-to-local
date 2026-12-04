@@ -10,6 +10,8 @@ import fnmatch
 import hashlib
 import logging
 import os
+import queue
+import shutil
 import subprocess
 import threading
 import time
@@ -651,12 +653,11 @@ class BackupEngine:
             pass
         return selected
 
-    def _plan_assets(
+    def _prepare_scan_context(
         self,
         acct: Dict[str, Any],
         icloud: PyiCloudService,
         settings: Dict[str, Any],
-        limit_preview: int = 200,
     ) -> Dict[str, Any]:
         target_dir = normalize_target_root(settings["target_dir"])
         album_name = (settings.get("album") or "").strip()
@@ -696,7 +697,6 @@ class BackupEngine:
             album_total += cnt
             libraries_breakdown.append({"name": lib_label, "count": cnt})
 
-        # Warn if user only selected PrimarySync while Shared Libraries exist
         if library_name != "__ALL__":
             try:
                 shared_libs = icloud.photos.shared_libraries or {}
@@ -710,17 +710,37 @@ class BackupEngine:
             except Exception:
                 pass
 
-        self.telemetry.total_items = album_total
         lib_desc = ", ".join(f"{b['name']} ({b['count']})" for b in libraries_breakdown)
-        self.telemetry.log("info", f"Scanning iCloud: {lib_desc}{f' / {album_name}' if album_name else ''}...")
+        return {
+            "account_id": acct["id"],
+            "target_dir": target_dir,
+            "album_name": album_name,
+            "library_name": library_name,
+            "lib_sources": lib_sources,
+            "lib_desc": lib_desc,
+            "album_total": album_total,
+            "libraries_breakdown": libraries_breakdown,
+            "size_enum": size_enum,
+            "lp_size_enum": lp_size_enum,
+            "raw_policy": raw_policy,
+            "lp_generator": lp_generator,
+            "filename_builder": filename_builder,
+            "folder_structure": folder_structure,
+            "set_exif": set_exif,
+            "include_photos": include_photos,
+            "include_videos": include_videos,
+            "include_live": include_live,
+            "include_screenshots": include_screenshots,
+            "created_after": created_after,
+            "created_before": created_before,
+            "exclude_patterns": exclude_patterns,
+            "recent_limit": recent_limit,
+            "until_found": until_found,
+        }
 
-        tasks: List[Dict[str, Any]] = []
-        preview_items: List[Dict[str, Any]] = []
-        existing_db_batch: List[Dict[str, Any]] = []
-        seen_count = 0
-        consecutive_existing = 0
-
-        counts = {
+    @staticmethod
+    def _empty_scan_counts() -> Dict[str, int]:
+        return {
             "total_assets": 0,
             "photo_count": 0,
             "video_count": 0,
@@ -733,216 +753,233 @@ class BackupEngine:
             "skipped_unreadable_count": 0,
         }
 
-        for lib_label, _lib_obj, source_album in lib_sources:
-            if self._cancel_event.is_set():
-                break
-            if recent_limit > 0 and seen_count >= recent_limit:
-                break
-            lib_rank = 0
-            for photo in source_album:
-                if self._cancel_event.is_set():
-                    break
-                seen_count += 1
-                lib_rank += 1
-                if recent_limit > 0 and seen_count > recent_limit:
-                    break
+    def _inspect_photo_asset(
+        self,
+        ctx: Dict[str, Any],
+        photo: PhotoAsset,
+        source_album: Any,
+        lib_rank: int,
+        dir_cache: Optional[Dict[str, Tuple[Dict[str, int], Dict[str, int]]]],
+    ) -> Dict[str, Any]:
+        """Evaluate filters, resolve local paths via scandir cache, and return tasks or existing DB rows."""
+        try:
+            created_local = photo.created.astimezone(get_localzone())
+        except (ValueError, OSError):
+            created_local = photo.created
 
-                try:
-                    created_local = photo.created.astimezone(get_localzone())
-                except (ValueError, OSError):
-                    created_local = photo.created
+        created_after = ctx["created_after"]
+        created_before = ctx["created_before"]
+        if created_after and created_local < created_after:
+            return {"matched": False, "unreadable": False}
+        if created_before and created_local > created_before:
+            return {"matched": False, "unreadable": False}
+        if photo.is_screenshot and not ctx["include_screenshots"]:
+            return {"matched": False, "unreadable": False}
+        is_movie = photo.item_type == AssetItemType.MOVIE
+        if is_movie and not ctx["include_videos"]:
+            return {"matched": False, "unreadable": False}
+        if not is_movie and not ctx["include_photos"]:
+            return {"matched": False, "unreadable": False}
 
-                if created_after and created_local < created_after:
-                    continue
-                if created_before and created_local > created_before:
-                    continue
-                if photo.is_screenshot and not include_screenshots:
-                    continue
-                is_movie = photo.item_type == AssetItemType.MOVIE
-                if is_movie and not include_videos:
-                    continue
-                if not is_movie and not include_photos:
-                    continue
+        base_filename = ctx["filename_builder"](photo)
+        if _matches_exclude(base_filename, ctx["exclude_patterns"]):
+            return {"matched": False, "unreadable": False}
 
-                base_filename = filename_builder(photo)
-                if _matches_exclude(base_filename, exclude_patterns):
-                    continue
+        size_enum = ctx["size_enum"]
+        raw_policy = ctx["raw_policy"]
+        lp_generator = ctx["lp_generator"]
+        try:
+            versions, filename_overrides = disambiguate_filenames(
+                photo.versions_with_raw_policy(raw_policy),
+                [size_enum],
+                photo,
+                lp_generator,
+                base_filename,
+            )
+        except KeyError:
+            return {"matched": False, "unreadable": True}
 
-                try:
-                    versions, filename_overrides = disambiguate_filenames(
-                        photo.versions_with_raw_policy(raw_policy),
-                        [size_enum],
-                        photo,
-                        lp_generator,
-                        base_filename,
-                    )
-                except KeyError:
-                    counts["skipped_unreadable_count"] += 1
-                    continue
+        target_dir = ctx["target_dir"]
+        album_name = ctx["album_name"]
+        date_rel = _format_relative_dir(ctx["folder_structure"], created_local, album_name)
+        download_dir = (
+            os.path.normpath(os.path.join(target_dir, date_rel)) if date_rel else os.path.normpath(target_dir)
+        )
 
-                date_rel = _format_relative_dir(folder_structure, created_local, album_name)
-                download_dir = os.path.normpath(os.path.join(target_dir, date_rel)) if date_rel else os.path.normpath(target_dir)
+        chosen_size = size_enum
+        if chosen_size not in versions and chosen_size != AssetVersionSize.ORIGINAL:
+            if AssetVersionSize.ORIGINAL in versions:
+                chosen_size = AssetVersionSize.ORIGINAL
+        if chosen_size not in versions:
+            return {"matched": False, "unreadable": True}
 
-                # Primary version resolution
-                chosen_size = size_enum
-                if chosen_size not in versions and chosen_size != AssetVersionSize.ORIGINAL:
-                    if AssetVersionSize.ORIGINAL in versions:
-                        chosen_size = AssetVersionSize.ORIGINAL
-                if chosen_size not in versions:
-                    counts["skipped_unreadable_count"] += 1
-                    continue
+        version = versions[chosen_size]
+        filename = calculate_version_filename(
+            base_filename,
+            version,
+            chosen_size,
+            lp_generator,
+            photo.item_type,
+            filename_overrides.get(chosen_size),
+        )
+        full_path = local_download_path(filename, download_dir)
+        set_exif = ctx["set_exif"]
+        exists_on_disk, resolved_path = self._check_existing_local(
+            full_path,
+            version.size,
+            created_local,
+            set_exif,
+            chosen_size == AssetVersionSize.ORIGINAL,
+            dir_cache=dir_cache,
+        )
+        rel_path = os.path.relpath(resolved_path, target_dir)
+        media_type = "video" if is_movie else "photo"
 
-                counts["total_assets"] += 1
-                if is_movie:
-                    counts["video_count"] += 1
+        existing_count = 0
+        existing_bytes = 0
+        existing_db_rows: List[Dict[str, Any]] = []
+        new_tasks: List[Dict[str, Any]] = []
+        new_bytes = 0
+        asset_all_present = exists_on_disk
+        now_ts = time.time()
+
+        if exists_on_disk:
+            sz = int(version.size or 0)
+            existing_count += 1
+            existing_bytes += sz
+            existing_db_rows.append(
+                {
+                    "account_id": ctx["account_id"],
+                    "asset_id": photo.id,
+                    "version_key": chosen_size.value,
+                    "filename": os.path.basename(resolved_path),
+                    "rel_path": rel_path,
+                    "full_path": resolved_path,
+                    "target_root": target_dir,
+                    "size_bytes": sz,
+                    "checksum_b64": str(version.checksum or ""),
+                    "media_type": media_type,
+                    "is_screenshot": photo.is_screenshot,
+                    "is_live_photo": False,
+                    "album_name": album_name,
+                    "created_ts": created_local.timestamp(),
+                    "status": "downloaded",
+                }
+            )
+        else:
+            sz = int(version.size or 0)
+            new_bytes += sz
+            new_tasks.append(
+                {
+                    "photo": photo,
+                    "version": version,
+                    "version_key": chosen_size.value,
+                    "size_enum": chosen_size,
+                    "asset_rank": lib_rank - 1,
+                    "source_album": source_album,
+                    "fetched_at": now_ts,
+                    "download_path": resolved_path,
+                    "rel_path": rel_path,
+                    "target_root": target_dir,
+                    "filename": os.path.basename(resolved_path),
+                    "created_local": created_local,
+                    "media_type": media_type,
+                    "is_screenshot": photo.is_screenshot,
+                    "is_live_photo": False,
+                    "album_name": album_name,
+                }
+            )
+
+        live_photo_inc = 0
+        if ctx["include_live"]:
+            raw_versions = photo.versions_with_raw_policy(raw_policy)
+            lp_size_enum = ctx["lp_size_enum"]
+            if lp_size_enum in raw_versions:
+                live_photo_inc = 1
+                lp_ver = raw_versions[lp_size_enum]
+                lp_name = calculate_version_filename(
+                    base_filename, lp_ver, lp_size_enum, lp_generator, photo.item_type
+                )
+                if lp_size_enum != LivePhotoVersionSize.ORIGINAL:
+                    lp_name = add_suffix_to_filename(size_to_suffix(lp_size_enum), lp_name)
+                lp_path = os.path.join(download_dir, lp_name)
+                lp_exists, lp_resolved = self._check_existing_local(
+                    lp_path,
+                    lp_ver.size,
+                    created_local,
+                    False,
+                    False,
+                    dir_cache=dir_cache,
+                )
+                lp_rel = os.path.relpath(lp_resolved, target_dir)
+                lp_sz = int(lp_ver.size or 0)
+                if lp_exists:
+                    existing_count += 1
+                    existing_bytes += lp_sz
                 else:
-                    counts["photo_count"] += 1
-                if photo.is_screenshot:
-                    counts["screenshot_count"] += 1
-
-                version = versions[chosen_size]
-                filename = calculate_version_filename(
-                    base_filename,
-                    version,
-                    chosen_size,
-                    lp_generator,
-                    photo.item_type,
-                    filename_overrides.get(chosen_size),
-                )
-                full_path = local_download_path(filename, download_dir)
-                exists_on_disk, resolved_path = self._check_existing_local(
-                    full_path, version.size, created_local, set_exif, chosen_size == AssetVersionSize.ORIGINAL
-                )
-                rel_path = os.path.relpath(resolved_path, target_dir)
-                media_type = "video" if is_movie else "photo"
-
-                asset_all_present = exists_on_disk
-                if exists_on_disk:
-                    counts["already_backed_up_count"] += 1
-                    counts["already_backed_up_bytes"] += int(version.size or 0)
-                    existing_db_batch.append(
+                    asset_all_present = False
+                    new_bytes += lp_sz
+                    new_tasks.append(
                         {
-                            "account_id": acct["id"],
-                            "asset_id": photo.id,
-                            "version_key": chosen_size.value,
-                            "filename": os.path.basename(resolved_path),
-                            "rel_path": rel_path,
-                            "full_path": resolved_path,
+                            "photo": photo,
+                            "version": lp_ver,
+                            "version_key": f"live_{lp_size_enum.value}",
+                            "size_enum": lp_size_enum,
+                            "asset_rank": lib_rank - 1,
+                            "source_album": source_album,
+                            "fetched_at": now_ts,
+                            "download_path": lp_resolved,
+                            "rel_path": lp_rel,
                             "target_root": target_dir,
-                            "size_bytes": int(version.size or 0),
-                            "checksum_b64": str(version.checksum or ""),
-                            "media_type": media_type,
-                            "is_screenshot": photo.is_screenshot,
-                            "is_live_photo": False,
+                            "filename": os.path.basename(lp_resolved),
+                            "created_local": created_local,
+                            "media_type": "live_video",
+                            "is_screenshot": False,
+                            "is_live_photo": True,
                             "album_name": album_name,
-                            "created_ts": created_local.timestamp(),
-                            "status": "downloaded",
                         }
                     )
-                    if len(existing_db_batch) >= 500:
-                        self.db.upsert_synced_items_batch(existing_db_batch)
-                        existing_db_batch.clear()
-                else:
-                    counts["to_download_count"] += 1
-                    counts["to_download_bytes"] += int(version.size or 0)
-                    task = {
-                        "photo": photo,
-                        "version": version,
-                        "version_key": chosen_size.value,
-                        "size_enum": chosen_size,
-                        "asset_rank": lib_rank - 1,
-                        "source_album": source_album,
-                        "fetched_at": time.time(),
-                        "download_path": resolved_path,
-                        "rel_path": rel_path,
-                        "target_root": target_dir,
-                        "filename": os.path.basename(resolved_path),
-                        "created_local": created_local,
-                        "media_type": media_type,
-                        "is_screenshot": photo.is_screenshot,
-                        "is_live_photo": False,
-                        "album_name": album_name,
-                    }
-                    tasks.append(task)
-                    if len(preview_items) < limit_preview:
-                        preview_items.append(
-                            {
-                                "filename": task["filename"],
-                                "rel_path": rel_path,
-                                "size_bytes": int(version.size or 0),
-                                "media_type": media_type,
-                                "created_ts": created_local.timestamp(),
-                            }
-                        )
 
-                # Live Photo MOV companion
-                if include_live:
-                    raw_versions = photo.versions_with_raw_policy(raw_policy)
-                    if lp_size_enum in raw_versions:
-                        counts["live_photo_count"] += 1
-                        lp_ver = raw_versions[lp_size_enum]
-                        lp_name = calculate_version_filename(
-                            base_filename, lp_ver, lp_size_enum, lp_generator, photo.item_type
-                        )
-                        if lp_size_enum != LivePhotoVersionSize.ORIGINAL:
-                            lp_name = add_suffix_to_filename(size_to_suffix(lp_size_enum), lp_name)
-                        lp_path = os.path.join(download_dir, lp_name)
-                        lp_exists, lp_resolved = self._check_existing_local(
-                            lp_path, lp_ver.size, created_local, False, False
-                        )
-                        lp_rel = os.path.relpath(lp_resolved, target_dir)
-                        if lp_exists:
-                            counts["already_backed_up_count"] += 1
-                            counts["already_backed_up_bytes"] += int(lp_ver.size or 0)
-                        else:
-                            asset_all_present = False
-                            counts["to_download_count"] += 1
-                            counts["to_download_bytes"] += int(lp_ver.size or 0)
-                            lp_task = {
-                                "photo": photo,
-                                "version": lp_ver,
-                                "version_key": f"live_{lp_size_enum.value}",
-                                "size_enum": lp_size_enum,
-                                "asset_rank": lib_rank - 1,
-                                "source_album": source_album,
-                                "fetched_at": time.time(),
-                                "download_path": lp_resolved,
-                                "rel_path": lp_rel,
-                                "target_root": target_dir,
-                                "filename": os.path.basename(lp_resolved),
-                                "created_local": created_local,
-                                "media_type": "live_video",
-                                "is_screenshot": False,
-                                "is_live_photo": True,
-                                "album_name": album_name,
-                            }
-                            tasks.append(lp_task)
-                            if len(preview_items) < limit_preview:
-                                preview_items.append(
-                                    {
-                                        "filename": lp_task["filename"],
-                                        "rel_path": lp_rel,
-                                        "size_bytes": int(lp_ver.size or 0),
-                                        "media_type": "live_video",
-                                        "created_ts": created_local.timestamp(),
-                                    }
-                                )
+        return {
+            "matched": True,
+            "unreadable": False,
+            "is_movie": is_movie,
+            "is_screenshot": photo.is_screenshot,
+            "live_photo_inc": live_photo_inc,
+            "existing_count": existing_count,
+            "existing_bytes": existing_bytes,
+            "existing_db_rows": existing_db_rows,
+            "new_tasks": new_tasks,
+            "new_bytes": new_bytes,
+            "asset_all_present": asset_all_present,
+        }
 
-                if asset_all_present:
-                    consecutive_existing += 1
-                    if until_found > 0 and consecutive_existing >= until_found:
-                        self.telemetry.log("info", f"Incremental stop after {until_found} consecutive existing assets.")
-                        break
-                else:
-                    consecutive_existing = 0
+    @staticmethod
+    def _accumulate_inspection_counts(counts: Dict[str, int], res: Dict[str, Any]) -> None:
+        if not res["matched"]:
+            if res["unreadable"]:
+                counts["skipped_unreadable_count"] += 1
+            return
+        counts["total_assets"] += 1
+        if res["is_movie"]:
+            counts["video_count"] += 1
+        else:
+            counts["photo_count"] += 1
+        if res["is_screenshot"]:
+            counts["screenshot_count"] += 1
+        counts["live_photo_count"] += res["live_photo_inc"]
+        counts["already_backed_up_count"] += res["existing_count"]
+        counts["already_backed_up_bytes"] += res["existing_bytes"]
+        counts["to_download_count"] += len(res["new_tasks"])
+        counts["to_download_bytes"] += res["new_bytes"]
 
-                if seen_count % 50 == 0:
-                    self.telemetry.phase_detail = f"Scanned {seen_count} iCloud items ({counts['to_download_count']} queued)..."
-
-        if existing_db_batch:
-            self.db.upsert_synced_items_batch(existing_db_batch)
-            existing_db_batch.clear()
-
+    def _build_scan_summary(
+        self,
+        target_dir: str,
+        counts: Dict[str, int],
+        libraries_breakdown: List[Dict[str, Any]],
+        preview_items: List[Dict[str, Any]],
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         storage = inspect_storage_path(target_dir)
         drive_total = storage["total_bytes"]
         drive_free = storage["free_bytes"]
@@ -954,7 +991,6 @@ class BackupEngine:
             if drive_total > 0
             else 0.0
         )
-
         summary = {
             **counts,
             "libraries_breakdown": libraries_breakdown,
@@ -969,16 +1005,145 @@ class BackupEngine:
             "preview_items": preview_items,
             "scanned_at": time.time(),
         }
+        return summary, storage
+
+    def _plan_assets(
+        self,
+        acct: Dict[str, Any],
+        icloud: PyiCloudService,
+        settings: Dict[str, Any],
+        limit_preview: int = 200,
+    ) -> Dict[str, Any]:
+        ctx = self._prepare_scan_context(acct, icloud, settings)
+        target_dir = ctx["target_dir"]
+        album_name = ctx["album_name"]
+        recent_limit = ctx["recent_limit"]
+        until_found = ctx["until_found"]
+
+        self.telemetry.total_items = ctx["album_total"]
+        self.telemetry.log("info", f"Scanning iCloud: {ctx['lib_desc']}{f' / {album_name}' if album_name else ''}...")
+
+        tasks: List[Dict[str, Any]] = []
+        preview_items: List[Dict[str, Any]] = []
+        existing_db_batch: List[Dict[str, Any]] = []
+        dir_cache: Dict[str, Tuple[Dict[str, int], Dict[str, int]]] = {}
+        seen_count = 0
+        consecutive_existing = 0
+        counts = self._empty_scan_counts()
+
+        for _lib_label, _lib_obj, source_album in ctx["lib_sources"]:
+            if self._cancel_event.is_set():
+                break
+            if recent_limit > 0 and seen_count >= recent_limit:
+                break
+            lib_rank = 0
+            for photo in source_album:
+                if self._cancel_event.is_set():
+                    break
+                seen_count += 1
+                lib_rank += 1
+                if recent_limit > 0 and seen_count > recent_limit:
+                    break
+
+                res = self._inspect_photo_asset(ctx, photo, source_album, lib_rank, dir_cache)
+                self._accumulate_inspection_counts(counts, res)
+                if not res["matched"]:
+                    continue
+
+                if res["existing_db_rows"]:
+                    existing_db_batch.extend(res["existing_db_rows"])
+                    if len(existing_db_batch) >= 500:
+                        self.db.upsert_synced_items_batch(existing_db_batch)
+                        existing_db_batch.clear()
+
+                for task in res["new_tasks"]:
+                    tasks.append(task)
+                    if len(preview_items) < limit_preview:
+                        preview_items.append(
+                            {
+                                "filename": task["filename"],
+                                "rel_path": task["rel_path"],
+                                "size_bytes": int(task["version"].size or 0),
+                                "media_type": task["media_type"],
+                                "created_ts": task["created_local"].timestamp(),
+                            }
+                        )
+
+                if res["asset_all_present"]:
+                    consecutive_existing += 1
+                    if until_found > 0 and consecutive_existing >= until_found:
+                        self.telemetry.log("info", f"Incremental stop after {until_found} consecutive existing assets.")
+                        break
+                else:
+                    consecutive_existing = 0
+
+                if seen_count % 50 == 0:
+                    self.telemetry.phase_detail = f"Scanned {seen_count} iCloud items ({counts['to_download_count']} queued)..."
+
+        if existing_db_batch:
+            self.db.upsert_synced_items_batch(existing_db_batch)
+            existing_db_batch.clear()
+
+        summary, storage = self._build_scan_summary(
+            target_dir, counts, ctx["libraries_breakdown"], preview_items
+        )
+        lib_sources = ctx["lib_sources"]
         return {
             "account_id": acct["id"],
             "icloud": icloud,
             "settings": settings,
-            "raw_policy": raw_policy,
+            "raw_policy": ctx["raw_policy"],
             "source_album": lib_sources[0][2] if lib_sources else None,
             "storage": storage,
             "summary": summary,
             "tasks": tasks,
         }
+
+    def _lookup_cached_file(
+        self,
+        path: str,
+        dir_cache: Optional[Dict[str, Tuple[Dict[str, int], Dict[str, int]]]],
+    ) -> Tuple[bool, int]:
+        """Return (exists, size_bytes) using per-directory os.scandir cache when provided."""
+        if dir_cache is None:
+            if not os.path.isfile(path):
+                return False, 0
+            try:
+                return True, os.stat(path).st_size
+            except OSError:
+                return False, 0
+
+        dir_path = os.path.dirname(path) or "."
+        base = os.path.basename(path)
+        cached = dir_cache.get(dir_path)
+        if cached is None:
+            exact: Dict[str, int] = {}
+            lower: Dict[str, int] = {}
+            try:
+                with os.scandir(dir_path) as it:
+                    for entry in it:
+                        try:
+                            if entry.is_file(follow_symlinks=True):
+                                st_size = entry.stat(follow_symlinks=True).st_size
+                                exact[entry.name] = st_size
+                                lower.setdefault(entry.name.lower(), st_size)
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+            cached = (exact, lower)
+            dir_cache[dir_path] = cached
+
+        exact_map, lower_map = cached
+        if base in exact_map:
+            return True, exact_map[base]
+        low = base.lower()
+        if low in lower_map and os.path.isfile(path):
+            try:
+                return True, os.stat(path).st_size
+            except OSError:
+                return False, 0
+        return False, 0
 
     def _check_existing_local(
         self,
@@ -987,17 +1152,18 @@ class BackupEngine:
         created_local: datetime.datetime,
         set_exif: bool,
         check_legacy_original: bool,
+        dir_cache: Optional[Dict[str, Tuple[Dict[str, int], Dict[str, int]]]] = None,
     ) -> Tuple[bool, str]:
         """Mirror icloudpd's deduplication & size checks against existing local files."""
         candidate = download_path
-        exists = os.path.isfile(candidate)
+        exists, local_size = self._lookup_cached_file(candidate, dir_cache)
         if not exists and check_legacy_original:
             legacy = add_suffix_to_filename("-original", download_path)
-            if os.path.isfile(legacy):
+            legacy_exists, _ = self._lookup_cached_file(legacy, dir_cache)
+            if legacy_exists:
                 return True, legacy
 
         if exists:
-            local_size = os.stat(candidate).st_size
             if local_size == expected_size:
                 return True, candidate
             if set_exif and exif_datetime.has_own_exif_date(
@@ -1010,7 +1176,8 @@ class BackupEngine:
                 return True, candidate
             # Size mismatch -> dedup with -{size} suffix like icloudpd NAME_SIZE_DEDUP_WITH_SUFFIX
             dedup_path = (f"-{expected_size}.").join(download_path.rsplit(".", 1))
-            if os.path.isfile(dedup_path) and os.stat(dedup_path).st_size == expected_size:
+            dedup_exists, dedup_size = self._lookup_cached_file(dedup_path, dir_cache)
+            if dedup_exists and dedup_size == expected_size:
                 return True, dedup_path
             return False, dedup_path
         return False, candidate
@@ -1132,6 +1299,326 @@ class BackupEngine:
             self._worker_thread.start()
             return {"ok": True}
 
+    def _wait_if_paused_or_disconnected(
+        self, target_dir: str, expected_dev: int, expected_mount: str
+    ) -> bool:
+        """Pause cleanly when user requests pause or external volume disconnects; return False if cancelled."""
+        if self._cancel_event.is_set():
+            return False
+        while self._pause_event.is_set() and not self._cancel_event.is_set():
+            time.sleep(0.2)
+        if self._cancel_event.is_set():
+            return False
+
+        ok_mount, mount_err = self._check_mount_cached(target_dir, expected_dev, expected_mount)
+        if not ok_mount:
+            self._pause_event.set()
+            self.telemetry.set_state("paused", mount_err)
+            self.telemetry.log("error", f"Auto-paused for drive safety: {mount_err}")
+            while self._pause_event.is_set() and not self._cancel_event.is_set():
+                time.sleep(0.5)
+                ok_back, _ = check_mount_intact(target_dir, expected_dev, expected_mount)
+                if ok_back:
+                    break
+            if self._cancel_event.is_set():
+                return False
+            self.telemetry.set_state("running", "External drive reconnected — resuming...")
+        return True
+
+    def _run_batch_tasks(
+        self,
+        acct: Dict[str, Any],
+        icloud: PyiCloudService,
+        tasks: List[Dict[str, Any]],
+        concurrency: int,
+        target_dir: str,
+        expected_dev: int,
+        expected_mount: str,
+        set_exif: bool,
+        write_xmp: bool,
+        source_album: Any,
+        raw_policy: RawTreatmentPolicy,
+    ) -> None:
+        with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="icv-dl") as pool:
+            in_flight = set()
+            next_idx = 0
+            total_tasks = len(tasks)
+            max_queued = concurrency * 2
+
+            while next_idx < total_tasks or in_flight:
+                if not self._wait_if_paused_or_disconnected(target_dir, expected_dev, expected_mount):
+                    break
+
+                while next_idx < total_tasks and len(in_flight) < max_queued:
+                    if self._cancel_event.is_set() or self._pause_event.is_set():
+                        break
+                    t = tasks[next_idx]
+                    fut = pool.submit(
+                        self._execute_single_task,
+                        acct=acct,
+                        icloud=icloud,
+                        task=t,
+                        idx=next_idx + 1,
+                        total=total_tasks,
+                        expected_dev=expected_dev,
+                        expected_mount=expected_mount,
+                        set_exif=set_exif,
+                        write_xmp=write_xmp,
+                        source_album=source_album,
+                        tasks=tasks,
+                        raw_policy=raw_policy,
+                    )
+                    in_flight.add(fut)
+                    next_idx += 1
+
+                if in_flight:
+                    done, in_flight = wait(in_flight, timeout=0.25, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        fut.result()
+
+    def _run_streaming_backup(
+        self,
+        acct: Dict[str, Any],
+        icloud: PyiCloudService,
+        settings: Dict[str, Any],
+        storage: Dict[str, Any],
+        concurrency: int,
+        target_dir: str,
+        expected_dev: int,
+        expected_mount: str,
+        set_exif: bool,
+        write_xmp: bool,
+    ) -> Tuple[bool, int]:
+        """Stream CloudKit pages in a producer thread directly into download workers with backpressure.
+
+        Returns (already_up_to_date, skipped_count).
+        """
+        if storage["free_bytes"] < SPACE_SAFETY_BUFFER_BYTES:
+            raise RuntimeError(
+                f"Insufficient free space on {storage['volume_name']}: less than 100 MB available."
+            )
+
+        ctx = self._prepare_scan_context(acct, icloud, settings)
+        if self._cancel_event.is_set():
+            return False, 0
+
+        lib_total = (
+            min(ctx["album_total"], ctx["recent_limit"])
+            if ctx["recent_limit"] > 0 and ctx["album_total"] > 0
+            else ctx["album_total"]
+        )
+        with self.telemetry._lock:
+            self.telemetry.streaming_scan_active = True
+            self.telemetry.library_total_items = lib_total
+            self.telemetry.scanned_library_assets = 0
+
+        album_suffix = f" / {ctx['album_name']}" if ctx["album_name"] else ""
+        self.telemetry.log("info", f"Streaming iCloud scan & backup: {ctx['lib_desc']}{album_suffix}...")
+        self.telemetry.set_state(
+            "running",
+            f"Streaming scan & backup ({concurrency} parallel streams) to {storage['volume_name']}...",
+        )
+
+        # Bounded backpressure keeps queued download URLs fresh (<60s old) across large libraries
+        task_queue: queue.Queue[Optional[Dict[str, Any]]] = queue.Queue(maxsize=max(32, concurrency * 8))
+        stop_producer = threading.Event()
+        producer_error: List[Exception] = []
+        counts = self._empty_scan_counts()
+        source_album_default = ctx["lib_sources"][0][2] if ctx["lib_sources"] else None
+        raw_policy = ctx["raw_policy"]
+
+        def _put_with_cancel(item: Optional[Dict[str, Any]]) -> bool:
+            while not self._cancel_event.is_set() and not stop_producer.is_set():
+                try:
+                    task_queue.put(item, timeout=0.2)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
+        def _produce() -> None:
+            existing_db_batch: List[Dict[str, Any]] = []
+            preview_items: List[Dict[str, Any]] = []
+            dir_cache: Dict[str, Tuple[Dict[str, int], Dict[str, int]]] = {}
+            seen_count = 0
+            consecutive_existing = 0
+            recent_limit = ctx["recent_limit"]
+            until_found = ctx["until_found"]
+            try:
+                for _lib_label, _lib_obj, source_album in ctx["lib_sources"]:
+                    if self._cancel_event.is_set() or stop_producer.is_set():
+                        break
+                    if recent_limit > 0 and seen_count >= recent_limit:
+                        break
+                    lib_rank = 0
+                    for photo in source_album:
+                        if self._cancel_event.is_set() or stop_producer.is_set():
+                            break
+                        while self._pause_event.is_set() and not self._cancel_event.is_set() and not stop_producer.is_set():
+                            time.sleep(0.2)
+                        if self._cancel_event.is_set() or stop_producer.is_set():
+                            break
+
+                        seen_count += 1
+                        lib_rank += 1
+                        if recent_limit > 0 and seen_count > recent_limit:
+                            break
+
+                        res = self._inspect_photo_asset(ctx, photo, source_album, lib_rank, dir_cache)
+                        self._accumulate_inspection_counts(counts, res)
+
+                        if not res["matched"]:
+                            with self.telemetry._lock:
+                                self.telemetry.scanned_library_assets += 1
+                            continue
+
+                        if res["existing_db_rows"]:
+                            existing_db_batch.extend(res["existing_db_rows"])
+                            if len(existing_db_batch) >= 500:
+                                self.db.upsert_synced_items_batch(existing_db_batch)
+                                existing_db_batch.clear()
+
+                        with self.telemetry._lock:
+                            self.telemetry.scanned_library_assets += 1
+                            if res["existing_count"]:
+                                self.telemetry.skipped_items += res["existing_count"]
+                            if res["new_tasks"]:
+                                self.telemetry.total_items += len(res["new_tasks"])
+                                self.telemetry.download_target_bytes += res["new_bytes"]
+                                self.telemetry.total_bytes = self.telemetry.download_target_bytes
+
+                        for t in res["new_tasks"]:
+                            if len(preview_items) < 200:
+                                preview_items.append(
+                                    {
+                                        "filename": t["filename"],
+                                        "rel_path": t["rel_path"],
+                                        "size_bytes": int(t["version"].size or 0),
+                                        "media_type": t["media_type"],
+                                        "created_ts": t["created_local"].timestamp(),
+                                    }
+                                )
+                            if not _put_with_cancel(t):
+                                break
+
+                        if res["asset_all_present"]:
+                            consecutive_existing += 1
+                            if until_found > 0 and consecutive_existing >= until_found:
+                                self.telemetry.log(
+                                    "info", f"Incremental stop after {until_found} consecutive existing assets."
+                                )
+                                break
+                        else:
+                            consecutive_existing = 0
+            except Exception as exc:
+                producer_error.append(exc)
+            finally:
+                if existing_db_batch:
+                    try:
+                        self.db.upsert_synced_items_batch(existing_db_batch)
+                    except Exception:
+                        pass
+                    existing_db_batch.clear()
+                try:
+                    summary, _ = self._build_scan_summary(
+                        target_dir, counts, ctx["libraries_breakdown"], preview_items
+                    )
+                    self.telemetry.preflight_summary = summary
+                except Exception:
+                    pass
+                with self.telemetry._lock:
+                    self.telemetry.streaming_scan_active = False
+                while not stop_producer.is_set():
+                    try:
+                        task_queue.put(None, timeout=0.2)
+                        break
+                    except queue.Full:
+                        if self._cancel_event.is_set():
+                            break
+
+        producer_thread = threading.Thread(target=_produce, name="icv-scan", daemon=True)
+        producer_thread.start()
+
+        submitted_idx = 0
+        space_error: Optional[RuntimeError] = None
+        last_space_check = time.monotonic()
+        try:
+            with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="icv-dl") as pool:
+                in_flight = set()
+                producer_done = False
+                max_queued = concurrency * 2
+
+                while not producer_done or in_flight:
+                    if not self._wait_if_paused_or_disconnected(target_dir, expected_dev, expected_mount):
+                        break
+
+                    now_m = time.monotonic()
+                    if now_m - last_space_check >= 5.0:
+                        last_space_check = now_m
+                        try:
+                            if shutil.disk_usage(target_dir).free < SPACE_SAFETY_BUFFER_BYTES:
+                                space_error = RuntimeError(
+                                    f"Insufficient free space on {storage['volume_name']}: less than 100 MB remaining."
+                                )
+                                stop_producer.set()
+                                producer_done = True
+                                break
+                        except OSError:
+                            pass
+
+                    while not producer_done and len(in_flight) < max_queued:
+                        if self._cancel_event.is_set() or self._pause_event.is_set():
+                            break
+                        try:
+                            item = task_queue.get(timeout=0.15 if not in_flight else 0.0)
+                        except queue.Empty:
+                            break
+                        if item is None:
+                            producer_done = True
+                            break
+                        submitted_idx += 1
+                        fut = pool.submit(
+                            self._execute_single_task,
+                            acct=acct,
+                            icloud=icloud,
+                            task=item,
+                            idx=submitted_idx,
+                            total=0,
+                            expected_dev=expected_dev,
+                            expected_mount=expected_mount,
+                            set_exif=set_exif,
+                            write_xmp=write_xmp,
+                            source_album=item.get("source_album") or source_album_default,
+                            tasks=None,
+                            raw_policy=raw_policy,
+                        )
+                        in_flight.add(fut)
+
+                    if in_flight:
+                        done, in_flight = wait(in_flight, timeout=0.15, return_when=FIRST_COMPLETED)
+                        for fut in done:
+                            fut.result()
+
+                # Wait for any remaining started transfers cleanly if low-space triggered exit
+                if space_error is not None and in_flight:
+                    done, _ = wait(in_flight)
+                    for fut in done:
+                        fut.result()
+        finally:
+            stop_producer.set()
+            producer_thread.join(timeout=5.0)
+            with self.telemetry._lock:
+                self.telemetry.streaming_scan_active = False
+
+        if space_error is not None:
+            raise space_error
+        if producer_error and not self._cancel_event.is_set():
+            raise producer_error[0]
+
+        if submitted_idx == 0 and not self._cancel_event.is_set():
+            return True, counts["already_backed_up_count"]
+        return False, counts["already_backed_up_count"]
+
     def _run_backup_worker(
         self, account_id: Optional[int], settings: Dict[str, Any], use_cached_plan: bool
     ) -> None:
@@ -1152,125 +1639,101 @@ class BackupEngine:
             os.makedirs(target_dir, exist_ok=True)
 
             run_id = self.db.create_run(acct["id"], "backup", target_dir)
-
-            # Reuse fresh dry-run plan if matching and within 5 minutes
-            if (
-                use_cached_plan
-                and self._cached_plan
-                and self._cached_plan["account_id"] == acct["id"]
-                and self._cached_plan["summary"]["target_dir"] == target_dir
-                and time.time() - self._cached_plan["summary"]["scanned_at"] < 300
-            ):
-                plan = self._cached_plan
-                self.telemetry.log("info", "Using verified Pre-Flight queue.")
-            else:
-                self.telemetry.set_state("scanning", "Scanning iCloud library for new items...")
-                plan = self._plan_assets(acct, icloud, settings)
-                self._cached_plan = plan
-
-            if self._cancel_event.is_set():
-                self.telemetry.set_state("cancelled", "Backup cancelled during scan")
-                self.db.finish_run(run_id, {"status": "cancelled"})
-                return
-
-            summary = plan["summary"]
-            self.telemetry.preflight_summary = summary
-            tasks: List[Dict[str, Any]] = plan["tasks"]
-            self.telemetry.skipped_items = summary["already_backed_up_count"]
-            self.telemetry.total_items = len(tasks)
-            self.telemetry.download_target_bytes = sum(int(t["version"].size or 0) for t in tasks)
-            self.telemetry.total_bytes = self.telemetry.download_target_bytes
-
-            if not summary["enough_space"]:
-                raise RuntimeError(
-                    f"Insufficient free space on {storage['volume_name']}: needs "
-                    f"{summary['to_download_bytes'] / (1024**3):.2f} GB, only "
-                    f"{storage['free_bytes'] / (1024**3):.2f} GB available."
-                )
-
-            if not tasks:
-                self.telemetry.log("info", "Everything is already backed up and up to date!")
-                self.telemetry.set_state("completed", "All matching iCloud items are already backed up")
-                self.db.finish_run(
-                    run_id,
-                    {
-                        "status": "completed",
-                        "skipped_items": summary["already_backed_up_count"],
-                    },
-                )
-                return
-
-            concurrency = max(1, min(16, int(settings.get("download_concurrency") or 8)))
-            self.telemetry.set_state(
-                "running",
-                f"Backing up {len(tasks)} items ({concurrency} parallel streams) to {storage['volume_name']}...",
-            )
+            concurrency = max(1, min(16, int(settings.get("download_concurrency") or 4)))
             expected_dev = storage["st_dev"]
             expected_mount = storage["mount_point"]
             set_exif = bool(settings.get("set_exif_datetime", True))
             write_xmp = bool(settings.get("xmp_sidecar", False))
-            source_album = plan.get("source_album")
-            raw_policy = plan.get("raw_policy", RawTreatmentPolicy.AS_IS)
             self._last_mount_ok_ts = time.monotonic()
 
             with self._db_batch_lock:
                 self._db_batch.clear()
 
+            # Reuse fresh dry-run plan when user starts from verified Pre-Flight Scan
+            use_preflight = bool(
+                use_cached_plan
+                and self._cached_plan
+                and self._cached_plan["account_id"] == acct["id"]
+                and self._cached_plan["summary"]["target_dir"] == target_dir
+                and time.time() - self._cached_plan["summary"]["scanned_at"] < 300
+            )
+
             try:
-                with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="icv-dl") as pool:
-                    in_flight = set()
-                    next_idx = 0
-                    total_tasks = len(tasks)
-                    max_queued = concurrency * 2
+                if use_preflight:
+                    plan = self._cached_plan
+                    self.telemetry.log("info", "Using verified Pre-Flight queue.")
+                    summary = plan["summary"]
+                    self.telemetry.preflight_summary = summary
+                    tasks: List[Dict[str, Any]] = plan["tasks"]
+                    self.telemetry.skipped_items = summary["already_backed_up_count"]
+                    self.telemetry.total_items = len(tasks)
+                    self.telemetry.download_target_bytes = sum(int(t["version"].size or 0) for t in tasks)
+                    self.telemetry.total_bytes = self.telemetry.download_target_bytes
 
-                    while next_idx < total_tasks or in_flight:
-                        if self._cancel_event.is_set():
-                            break
-                        while self._pause_event.is_set() and not self._cancel_event.is_set():
-                            time.sleep(0.2)
-                        if self._cancel_event.is_set():
-                            break
+                    if not summary["enough_space"]:
+                        raise RuntimeError(
+                            f"Insufficient free space on {storage['volume_name']}: needs "
+                            f"{summary['to_download_bytes'] / (1024**3):.2f} GB, only "
+                            f"{storage['free_bytes'] / (1024**3):.2f} GB available."
+                        )
 
-                        ok_mount, mount_err = self._check_mount_cached(target_dir, expected_dev, expected_mount)
-                        if not ok_mount:
-                            self._pause_event.set()
-                            self.telemetry.set_state("paused", mount_err)
-                            self.telemetry.log("error", f"Auto-paused for drive safety: {mount_err}")
-                            while self._pause_event.is_set() and not self._cancel_event.is_set():
-                                time.sleep(0.5)
-                                ok_back, _ = check_mount_intact(target_dir, expected_dev, expected_mount)
-                                if ok_back:
-                                    break
-                            if self._cancel_event.is_set():
-                                break
-                            self.telemetry.set_state("running", "External drive reconnected — resuming...")
+                    if not tasks:
+                        self.telemetry.log("info", "Everything is already backed up and up to date!")
+                        self.telemetry.set_state("completed", "All matching iCloud items are already backed up")
+                        self.db.finish_run(
+                            run_id,
+                            {
+                                "status": "completed",
+                                "skipped_items": summary["already_backed_up_count"],
+                            },
+                        )
+                        return
 
-                        while next_idx < total_tasks and len(in_flight) < max_queued:
-                            if self._cancel_event.is_set() or self._pause_event.is_set():
-                                break
-                            t = tasks[next_idx]
-                            fut = pool.submit(
-                                self._execute_single_task,
-                                acct=acct,
-                                icloud=icloud,
-                                task=t,
-                                idx=next_idx + 1,
-                                total=total_tasks,
-                                expected_dev=expected_dev,
-                                expected_mount=expected_mount,
-                                set_exif=set_exif,
-                                write_xmp=write_xmp,
-                                source_album=source_album,
-                                tasks=tasks,
-                                raw_policy=raw_policy,
-                            )
-                            in_flight.add(fut)
-                            next_idx += 1
-
-                        if in_flight:
-                            done, in_flight = wait(in_flight, timeout=0.25, return_when=FIRST_COMPLETED)
-                            for fut in done:
-                                fut.result()
+                    self.telemetry.set_state(
+                        "running",
+                        f"Backing up {len(tasks)} items ({concurrency} parallel streams) to {storage['volume_name']}...",
+                    )
+                    self._run_batch_tasks(
+                        acct=acct,
+                        icloud=icloud,
+                        tasks=tasks,
+                        concurrency=concurrency,
+                        target_dir=target_dir,
+                        expected_dev=expected_dev,
+                        expected_mount=expected_mount,
+                        set_exif=set_exif,
+                        write_xmp=write_xmp,
+                        source_album=plan.get("source_album"),
+                        raw_policy=plan.get("raw_policy", RawTreatmentPolicy.AS_IS),
+                    )
+                else:
+                    up_to_date, skipped_cnt = self._run_streaming_backup(
+                        acct=acct,
+                        icloud=icloud,
+                        settings=settings,
+                        storage=storage,
+                        concurrency=concurrency,
+                        target_dir=target_dir,
+                        expected_dev=expected_dev,
+                        expected_mount=expected_mount,
+                        set_exif=set_exif,
+                        write_xmp=write_xmp,
+                    )
+                    if self._cancel_event.is_set():
+                        self.telemetry.set_state("cancelled", "Backup stopped by user")
+                        self.db.finish_run(run_id, {"status": "cancelled"})
+                        return
+                    if up_to_date:
+                        self.telemetry.log("info", "Everything is already backed up and up to date!")
+                        self.telemetry.set_state("completed", "All matching iCloud items are already backed up")
+                        self.db.finish_run(
+                            run_id,
+                            {
+                                "status": "completed",
+                                "skipped_items": skipped_cnt,
+                            },
+                        )
+                        return
             finally:
                 self._flush_db_batch(force=True)
 
@@ -1472,13 +1935,15 @@ class BackupEngine:
         tasks: Optional[List[Dict[str, Any]]] = None,
         raw_policy: RawTreatmentPolicy = RawTreatmentPolicy.AS_IS,
     ) -> None:
+        refresh_tasks = tasks if tasks is not None else [task]
+        refresh_idx = (idx - 1) if tasks is not None else 0
+        task_album = task.get("source_album") or source_album
         if (
-            tasks is not None
-            and source_album is not None
+            task_album is not None
             and time.time() - float(task.get("fetched_at", 0)) > 600
         ):
             try:
-                self._refresh_upcoming_urls(source_album, tasks, idx - 1, raw_policy)
+                self._refresh_upcoming_urls(task_album, refresh_tasks, refresh_idx, raw_policy)
             except Exception as exc:
                 self.telemetry.log("warn", f"Could not pre-refresh download URLs: {exc}")
 
@@ -1495,7 +1960,14 @@ class BackupEngine:
 
         initial_offset = os.path.getsize(temp_path) if os.path.exists(temp_path) else 0
         self.telemetry.start_file_transfer(idx, task["filename"], task["media_type"], expected_size, initial_offset)
-        self.telemetry.phase_detail = f"Downloading ({self.telemetry.completed_items}/{total}): {task['filename']}"
+        total_disp = total if total > 0 else max(self.telemetry.total_items, idx)
+        if self.telemetry.streaming_scan_active:
+            self.telemetry.phase_detail = (
+                f"Streaming ({self.telemetry.completed_items}/{total_disp} queued, "
+                f"{self.telemetry.scanned_library_assets} scanned): {task['filename']}"
+            )
+        else:
+            self.telemetry.phase_detail = f"Downloading ({self.telemetry.completed_items}/{total_disp}): {task['filename']}"
 
         if initial_offset > 0:
             with self.telemetry._lock:
@@ -1537,7 +2009,7 @@ class BackupEngine:
                             current_size = 0
 
                         hasher = hashlib.sha256() if not append_mode else None
-                        with open(temp_path, "ab" if append_mode else "wb") as f:
+                        with open(temp_path, "ab" if append_mode else "wb", buffering=1048576) as f:
                             for chunk in resp.iter_content(chunk_size=CHUNK_SIZE):
                                 if self._cancel_event.is_set():
                                     return
@@ -1608,15 +2080,15 @@ class BackupEngine:
                     if "Invalid global session" in err_msg:
                         with self._auth_lock:
                             icloud.authenticate()
-                        if tasks is not None and source_album is not None:
+                        if task_album is not None:
                             self._refresh_upcoming_urls(
-                                source_album, tasks, idx - 1, raw_policy, stale_fetched_at=attempt_fetched_at
+                                task_album, refresh_tasks, refresh_idx, raw_policy, stale_fetched_at=attempt_fetched_at
                             )
                     elif ("410" in err_msg or "Gone" in err_msg) and not url_refreshed_for_item:
                         url_refreshed_for_item = True
-                        if tasks is not None and source_album is not None:
+                        if task_album is not None:
                             refreshed = self._refresh_upcoming_urls(
-                                source_album, tasks, idx - 1, raw_policy, stale_fetched_at=attempt_fetched_at
+                                task_album, refresh_tasks, refresh_idx, raw_policy, stale_fetched_at=attempt_fetched_at
                             )
                             if refreshed > 0:
                                 continue

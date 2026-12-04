@@ -1,6 +1,6 @@
 # iCloud Vault
 
-**iCloud Vault** is a native macOS `.app` (`v1.3.2`) for backing up photos and videos directly from iCloud to internal or external storage drives, featuring real-time throughput telemetry, multi-stream parallel downloads, integrity verification, an in-app gallery, and `LaunchAgent` automation.
+**iCloud Vault** is a native macOS `.app` (`v1.4.0`) for backing up photos and videos directly from iCloud to internal or external storage drives, featuring real-time throughput telemetry, streaming multi-stream downloads, integrity verification, an in-app gallery, and `LaunchAgent` automation.
 
 ## Features
 
@@ -8,8 +8,9 @@
   - Resizable down to `480×480` for macOS half-screen / quarter-screen window snapping.
   - Native Finder destination picker (`NSOpenPanel`), native report export (`NSSavePanel`), and **Reveal in Finder**.
   - Collapsible left sidebar and customizable **Live Backup** dashboard cards (**Customize View**).
-- **High-Speed Parallel Downloads**:
-  - Multi-stream concurrent downloads (`ThreadPoolExecutor`, 8 parallel streams by default; configurable `1` / `4` / `8` / `12`).
+- **Streaming & High-Speed Parallel Downloads**:
+  - Streaming Producer-Consumer backup starts downloading within `<1s` concurrently with iCloud scanning using bounded backpressure (eliminates long pre-scan waits and stale CloudKit URLs).
+  - Multi-stream concurrent downloads (`ThreadPoolExecutor`, 4 USB-HDD-optimal streams by default; configurable `1` / `2` / `4` / `6` / `8` / `12`), per-directory `os.scandir` scan caching, `1 MB` buffered disk writes, and `60s`-cached storage telemetry.
   - Pooled HTTP keep-alive sessions, 256 KB streaming chunks, `.part` HTTP `Range` resume, and automatic CloudKit `410 Gone` download URL refresh.
   - Bulk SQLite batching (`WAL` + `synchronous=NORMAL`).
 - **Real-Time Telemetry**:
@@ -39,7 +40,7 @@
 1. Double-click `iCloud Vault.app` (or drag it to `/Applications` first).
 2. Click **Not Signed In · Sign In** (top-right or bottom-left) and sign in with your **Profile Name**, **Email**, and **Password** (enter the 6-digit 2FA code when prompted).
 3. Choose your internal or external drive in **Drives & Storage** (or **Choose Storage…**).
-4. Click **Pre-Flight Scan** to verify counts and free space, then **Start Backup**.
+4. Click **Pre-Flight Scan** to preview counts and free space, or click **Start Backup** directly to begin streaming downloads immediately.
 
 ## Building & Testing
 
@@ -57,4 +58,4 @@
 - `src/backend/` — Flask/Waitress API server (`server.py`), backup engine (`backup_engine.py`), AES-256-GCM vault (`crypto_vault.py`), SQLite store (`state_db.py`), storage & benchmark (`storage.py`), telemetry (`telemetry.py`), gallery/audit/cleaner (`gallery_and_cleaner.py`), and `LaunchAgent` scheduler (`scheduler.py`, `cli_autorun.py`).
 - `src/native/` — Stay-open Cocoa + `WKWebView` macOS shell (`app_window.js`) and `.icns` generator (`make_icon.py`).
 - `src/ui/` — Frontend SPA (`index.html`, `styles.css`, `app.js`).
-- `tests/test_icloud_vault.py` — Automated test suite (12 tests).
+- `tests/test_icloud_vault.py` — Automated test suite (13 tests).

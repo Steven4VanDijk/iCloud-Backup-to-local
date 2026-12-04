@@ -27,7 +27,7 @@
             </svg>
           </div>
           <div>
-            <div class="brand-name">iCloud Vault <span class="muted small">v1.3.2</span></div>
+            <div class="brand-name">iCloud Vault <span class="muted small">v1.4.0</span></div>
             <div class="brand-sub">macOS Photo &amp; Video Backup</div>
           </div>
         </div>
@@ -184,8 +184,10 @@
             <label style="min-width:220px">Parallel Download Streams
               <select id="dashConcurrencySel" class="input">
                 <option value="1">1 Stream (Sequential)</option>
-                <option value="4">4 Parallel Streams</option>
-                <option value="8" selected>8 Parallel Streams (Recommended Fast)</option>
+                <option value="2">2 Parallel Streams (Gentle USB HDD)</option>
+                <option value="4" selected>4 Parallel Streams (Recommended USB HDD)</option>
+                <option value="6">6 Parallel Streams (Balanced)</option>
+                <option value="8">8 Parallel Streams (Fast SSD / NVMe)</option>
                 <option value="12">12 Parallel Streams (Maximum)</option>
               </select>
             </label>
@@ -543,9 +545,11 @@
                 <label class="grow">Parallel Download Streams
                   <select id="fltConcurrency" class="input">
                     <option value="1">1 Stream (Sequential)</option>
-                    <option value="4">4 Parallel Streams</option>
-                    <option value="8" selected>8 Parallel Streams (Fast Default)</option>
-                    <option value="12">12 Parallel Streams (Max)</option>
+                    <option value="2">2 Parallel Streams (Gentle USB HDD)</option>
+                    <option value="4" selected>4 Parallel Streams (Recommended USB HDD)</option>
+                    <option value="6">6 Parallel Streams (Balanced)</option>
+                    <option value="8">8 Parallel Streams (Fast SSD / NVMe)</option>
+                    <option value="12">12 Parallel Streams (Maximum)</option>
                   </select>
                 </label>
                 <label class="grow">Recent N Items (0 = All)

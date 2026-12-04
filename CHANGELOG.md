@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.0 (2026-12-04)
+- **Streaming Producer-Consumer Backup (`Start Backup`)**: Downloads now start in `<1 second` concurrently with CloudKit scanning via a bounded backpressure queue (`icv-scan` -> `ThreadPoolExecutor`), eliminating the 10–15 minute pre-scan delay on 50k+ libraries and preventing CloudKit URL expiration during downloads.
+- **Per-Directory `os.scandir` Cache**: Replaced ~55k per-file `stat`/`isfile` USB syscalls during scan and pre-flight with in-memory per-folder `os.scandir` caching.
+- **USB HDD Write Optimization**: Increased file write buffering to `1 MB` (`buffering=1048576`) and tuned default `download_concurrency` to `4 Parallel Streams (Recommended USB HDD)` (`1`/`2`/`4`/`6`/`8`/`12` selectable) to avoid mechanical SMR USB HDD head thrashing.
+- **Subprocess Telemetry Fix**: Added 60-second TTL cache around `_diskutil_info()` in `storage.py` so 900ms `/api/telemetry` polling no longer spawns `/usr/sbin/diskutil info -plist` against external drives every second.
+
 ## v1.3.2 (2026-12-04)
 - Lowered macOS window `minSize` from `980x640` to `480x480` in `app_window.js` so macOS Window Tiling / half-screen snapping works on all MacBook and external displays.
 - Updated responsive CSS (`styles.css`) for half-screen (`<= 860px`) layout without hiding the sidebar toggle.

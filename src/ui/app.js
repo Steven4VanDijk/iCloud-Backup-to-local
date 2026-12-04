@@ -579,7 +579,7 @@
     $("fltCreatedAfter").value = s.created_after || "";
     $("fltCreatedBefore").value = s.created_before || "";
     $("fltExclude").value = s.exclude_patterns || "";
-    const conc = String(s.download_concurrency || 8);
+    const conc = String(s.download_concurrency || 4);
     if ($("fltConcurrency")) $("fltConcurrency").value = conc;
     if ($("dashConcurrencySel")) $("dashConcurrencySel").value = conc;
     if ($("selLibrary")) $("selLibrary").value = s.library || "__ALL__";
@@ -738,7 +738,7 @@
     });
 
     $("dashConcurrencySel").addEventListener("change", async (e) => {
-      const val = Number(e.target.value || 8);
+      const val = Number(e.target.value || 4);
       if ($("fltConcurrency")) $("fltConcurrency").value = String(val);
       const res = await api("/api/settings", { method: "POST", body: { download_concurrency: val } });
       state.settings = res.settings;
@@ -949,7 +949,7 @@
           xmp_sidecar: $("fltXmp").checked,
           keep_unicode: $("fltUnicode").checked,
           prevent_sleep: $("fltSleep").checked,
-          download_concurrency: Number($("fltConcurrency").value || 8),
+          download_concurrency: Number($("fltConcurrency").value || 4),
           recent_limit: Number($("fltRecent").value || 0),
           until_found: Number($("fltUntilFound").value || 0),
           created_after: $("fltCreatedAfter").value,
@@ -958,7 +958,7 @@
         },
       });
       state.settings = res.settings;
-      if ($("dashConcurrencySel")) $("dashConcurrencySel").value = String(res.settings.download_concurrency || 8);
+      if ($("dashConcurrencySel")) $("dashConcurrencySel").value = String(res.settings.download_concurrency || 4);
       showToast("Backup rules saved.");
     });
 

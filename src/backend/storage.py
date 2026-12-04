@@ -5,16 +5,24 @@ from __future__ import annotations
 import os
 import plistlib
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
 SKIP_VOLUME_NAMES = {"Preboot", "Recovery", "VM", "Update", "xART", "iSCPreboot", "Hardware"}
+_DISKUTIL_CACHE_LOCK = threading.Lock()
+_DISKUTIL_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
 
 def _diskutil_info(path: str) -> Dict[str, Any]:
-    """Query macOS diskutil info -plist for a mount point; returns empty dict on failure."""
+    """Query macOS diskutil info -plist for a mount point with 60s cache to avoid USB polling."""
+    now = time.monotonic()
+    with _DISKUTIL_CACHE_LOCK:
+        cached = _DISKUTIL_CACHE.get(path)
+        if cached and (now - cached[0]) < 60.0:
+            return cached[1]
     try:
         proc = subprocess.run(
             ["/usr/sbin/diskutil", "info", "-plist", path],
@@ -25,6 +33,8 @@ def _diskutil_info(path: str) -> Dict[str, Any]:
         if proc.returncode == 0 and proc.stdout:
             data = plistlib.loads(proc.stdout)
             if isinstance(data, dict):
+                with _DISKUTIL_CACHE_LOCK:
+                    _DISKUTIL_CACHE[path] = (now, data)
                 return data
     except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException):
         pass

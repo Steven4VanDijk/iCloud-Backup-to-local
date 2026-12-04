@@ -82,6 +82,9 @@ class TelemetryTracker:
             self.downloaded_items: int = 0
             self.skipped_items: int = 0
             self.failed_items: int = 0
+            self.streaming_scan_active: bool = False
+            self.library_total_items: int = 0
+            self.scanned_library_assets: int = 0
 
             self.total_bytes: int = 0
             self.completed_bytes: int = 0  # includes already-existing skipped bytes when dry-run mapped
@@ -317,12 +320,30 @@ class TelemetryTracker:
             elapsed += max(0.0, time.monotonic() - self._active_started_mono)
         return elapsed
 
+    def _effective_download_target_bytes(self) -> int:
+        if (
+            self.streaming_scan_active
+            and self.library_total_items > 0
+            and self.scanned_library_assets > 0
+            and self.download_target_bytes > 0
+        ):
+            projected = int(
+                self.download_target_bytes
+                * (self.library_total_items / self.scanned_library_assets)
+            )
+            return max(self.download_target_bytes, projected)
+        return self.download_target_bytes
+
     def _compute_progress_percent(self) -> float:
         if self.state == "completed":
             return 100.0
-        if self.download_target_bytes > 0:
-            pct = (self.downloaded_bytes / self.download_target_bytes) * 100.0
+        target_bytes = self._effective_download_target_bytes()
+        if target_bytes > 0:
+            pct = (self.downloaded_bytes / target_bytes) * 100.0
             return min(99.9 if self.state == "running" else 100.0, max(0.0, pct))
+        if self.streaming_scan_active and self.library_total_items > 0:
+            pct = (self.scanned_library_assets / self.library_total_items) * 100.0
+            return min(99.5 if self.state == "running" else 100.0, max(0.0, pct))
         if self.total_items > 0:
             pct = (self.completed_items / self.total_items) * 100.0
             return min(99.9 if self.state == "running" else 100.0, max(0.0, pct))
@@ -342,8 +363,11 @@ class TelemetryTracker:
 
         dl_elapsed = self._compute_download_elapsed_seconds()
         raw_eta: Optional[float] = None
-        if self.download_target_bytes > 0:
-            remaining_bytes = max(0, self.download_target_bytes - self.downloaded_bytes)
+        if self.streaming_scan_active and self.scanned_library_assets < min(100, max(1, self.library_total_items)):
+            return self._eta_displayed_s
+        target_bytes = self._effective_download_target_bytes()
+        if target_bytes > 0:
+            remaining_bytes = max(0, target_bytes - self.downloaded_bytes)
             if remaining_bytes == 0:
                 return 0.0
             if dl_elapsed < 8.0 and self._eta_ema_bytes_s <= 1024:
@@ -423,6 +447,9 @@ class TelemetryTracker:
                 "downloaded_items": self.downloaded_items,
                 "skipped_items": self.skipped_items,
                 "failed_items": self.failed_items,
+                "streaming_scan_active": self.streaming_scan_active,
+                "library_total_items": self.library_total_items,
+                "scanned_library_assets": self.scanned_library_assets,
                 "total_bytes": self.total_bytes,
                 "download_target_bytes": self.download_target_bytes,
                 "downloaded_bytes": self.downloaded_bytes,
