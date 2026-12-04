@@ -531,6 +531,52 @@ class ICloudVaultTests(unittest.TestCase):
         finally:
             t.stop_sampler()
 
+    def test_parallel_concurrent_downloads_and_ui_customization(self) -> None:
+        t = TelemetryTracker()
+        t.start_sampler()
+        engine = BackupEngine(self.db, t)
+        acct = self.db.upsert_account("fast@icloud.com", label="FastStream")
+        dt = datetime.datetime(2025, 7, 1, 10, 0, tzinfo=datetime.timezone.utc)
+        payloads = [f"ASSET_DATA_{i}_".encode() * 3000 for i in range(16)]
+        assets = [
+            _FakePhotoAsset(f"fast-{i}", f"IMG_{i:04d}.JPG", payloads[i], dt, AssetItemType.IMAGE)
+            for i in range(16)
+        ]
+        fake_icloud = _FakePyiCloudService(assets)
+
+        updated = self.db.update_settings(
+            {
+                "download_concurrency": 8,
+                "sidebar_collapsed": True,
+                "dashboard_widgets": {"progress": True, "speed_chart": False},
+            }
+        )
+        self.assertEqual(updated["download_concurrency"], 8)
+        self.assertTrue(updated["sidebar_collapsed"])
+        self.assertFalse(updated["dashboard_widgets"]["speed_chart"])
+
+        try:
+            with patch.object(engine, "_ensure_icloud_session", return_value=(acct, fake_icloud)):
+                engine.start_backup(acct["id"], use_cached_plan=False)
+                while engine.is_busy():
+                    time.sleep(0.05)
+
+                snap = t.snapshot()
+                self.assertEqual(snap["state"], "completed")
+                self.assertEqual(snap["downloaded_items"], 16)
+                self.assertEqual(snap["failed_items"], 0)
+                self.assertEqual(len(self.db.list_synced_items(target_root=str(self.backup_dir.resolve()))), 16)
+        finally:
+            t.stop_sampler()
+
+        # Verify zero emojis in UI files and account nav button removed from sidebar nav
+        html = (SRC_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+        js = (SRC_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn('data-tab="account"', html)
+        self.assertNotIn("AES-256-GCM\n", html)
+        for text in (html, js):
+            self.assertFalse(any(ord(ch) >= 0x2600 for ch in text))
+
     def test_app_bundle_validity(self) -> None:
         app_bundle = ROOT_DIR / "iCloud Vault.app"
         plist_path = app_bundle / "Contents" / "Info.plist"
@@ -543,7 +589,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.2.4")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.3.0")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
         cs = subprocess.run(
             ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],

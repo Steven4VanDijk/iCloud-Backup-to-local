@@ -7,28 +7,37 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell" id="appShell">
     <!-- Sidebar -->
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 36 36" fill="none">
-            <defs>
-              <linearGradient id="bgGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#1d6fe8"/>
-                <stop offset="1" stop-color="#0ea5e9"/>
-              </linearGradient>
-            </defs>
-            <rect width="36" height="36" rx="9" fill="url(#bgGrad)"/>
-            <path d="M12.5 22h11.2a4.3 4.3 0 0 0 .5-8.57A6 6 0 0 0 12.6 12.1 4.6 4.6 0 0 0 12.5 22Z" fill="#fff" opacity="0.95"/>
-            <circle cx="18" cy="24.5" r="5.5" fill="#10b981"/>
-            <path d="M18 21.8v4.6m0 0-2-2m2 2 2-2" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <aside class="sidebar" id="appSidebar">
+      <div class="brand-row">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 36 36" fill="none">
+              <defs>
+                <linearGradient id="bgGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#1d6fe8"/>
+                  <stop offset="1" stop-color="#0ea5e9"/>
+                </linearGradient>
+              </defs>
+              <rect width="36" height="36" rx="9" fill="url(#bgGrad)"/>
+              <path d="M12.5 22h11.2a4.3 4.3 0 0 0 .5-8.57A6 6 0 0 0 12.6 12.1 4.6 4.6 0 0 0 12.5 22Z" fill="#fff" opacity="0.95"/>
+              <circle cx="18" cy="24.5" r="5.5" fill="#10b981"/>
+              <path d="M18 21.8v4.6m0 0-2-2m2 2 2-2" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name">iCloud Vault <span class="muted small">v1.3.0</span></div>
+            <div class="brand-sub">macOS Photo &amp; Video Backup</div>
+          </div>
+        </div>
+        <button type="button" class="icon-btn" id="btnHideSidebar" title="Hide Menu Bar" aria-label="Hide Menu Bar">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <path d="M9 4v16"/>
+            <path d="m15 10-2 2 2 2"/>
           </svg>
-        </div>
-        <div>
-          <div class="brand-name">iCloud Vault <span class="muted small">v1.2.4</span></div>
-          <div class="brand-sub">macOS Photo &amp; Video Backup</div>
-        </div>
+        </button>
       </div>
 
       <div class="sidebar-status-pill" id="sidebarStatusPill">
@@ -39,25 +48,55 @@
 
       <nav class="nav-list" id="navList">
         <button class="nav-item active" data-tab="dashboard">
-          <span class="nav-ico">⚡</span><span>Live Backup</span>
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>
+          </svg>
+          <span>Live Backup</span>
         </button>
         <button class="nav-item" data-tab="storage">
-          <span class="nav-ico">💾</span><span>Drives &amp; Storage</span>
-        </button>
-        <button class="nav-item" data-tab="account">
-          <span class="nav-ico">☁️</span><span>iCloud Account &amp; 2FA</span>
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="12" x2="2" y2="12"/>
+            <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
+            <line x1="6" y1="16" x2="6.01" y2="16"/>
+            <line x1="10" y1="16" x2="10.01" y2="16"/>
+          </svg>
+          <span>Drives &amp; Storage</span>
         </button>
         <button class="nav-item" data-tab="filters">
-          <span class="nav-ico">🗂️</span><span>Filters &amp; Organization</span>
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="21" x2="4" y2="14"/>
+            <line x1="4" y1="10" x2="4" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="12"/>
+            <line x1="12" y1="8" x2="12" y2="3"/>
+            <line x1="20" y1="21" x2="20" y2="16"/>
+            <line x1="20" y1="12" x2="20" y2="3"/>
+            <line x1="1" y1="14" x2="7" y2="14"/>
+            <line x1="9" y1="8" x2="15" y2="8"/>
+            <line x1="17" y1="16" x2="23" y2="16"/>
+          </svg>
+          <span>Filters &amp; Organization</span>
         </button>
         <button class="nav-item" data-tab="verify">
-          <span class="nav-ico">🛡️</span><span>Verify &amp; Reports</span>
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+          <span>Verify &amp; Reports</span>
         </button>
         <button class="nav-item" data-tab="gallery">
-          <span class="nav-ico">🖼️</span><span>Gallery &amp; Space Saver</span>
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2"/>
+            <circle cx="8.5" cy="8.5" r="1.5"/>
+            <path d="m21 15-5-5L5 21"/>
+          </svg>
+          <span>Gallery &amp; Space Saver</span>
         </button>
         <button class="nav-item" data-tab="automation">
-          <span class="nav-ico">⏱️</span><span>Auto-Backup</span>
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            <polyline points="12 7 12 12 15.5 14"/>
+          </svg>
+          <span>Auto-Backup</span>
         </button>
       </nav>
 
@@ -65,7 +104,9 @@
         <button type="button" class="acct-mini-btn" id="sidebarAccountBtn" title="Open iCloud Sign-In">
           <span class="dot idle" id="sidebarAcctDot"></span>
           <span class="acct-mini-label" id="sidebarAccountMini">Sign In to iCloud</span>
-          <span class="acct-mini-arrow">→</span>
+          <svg class="ico ico-sm acct-mini-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18l6-6-6-6"/>
+          </svg>
         </button>
         <div class="theme-row">
           <span class="muted small">Theme</span>
@@ -81,8 +122,26 @@
     <!-- Main Workspace -->
     <main class="main-area">
       <div class="global-corner-bar">
-        <span class="badge" id="sleepGuardBadge" title="Mac Sleep Guard (caffeinate)">☕ Sleep Guard On</span>
-        <button type="button" class="badge auth-btn warning" id="authHeaderBadge" title="Go to iCloud Sign-In">Not Signed In</button>
+        <button type="button" class="btn secondary small-btn hidden" id="btnShowSidebar" title="Show Menu Bar">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <path d="M9 4v16"/>
+            <path d="m14 10 2 2-2 2"/>
+          </svg>
+          <span>Menu</span>
+        </button>
+        <div class="ml-auto btn-group">
+          <span class="badge" id="sleepGuardBadge" title="Mac Sleep Guard (caffeinate)">
+            <svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+            </svg>
+            <span id="sleepGuardText">Sleep Guard On</span>
+          </span>
+          <button type="button" class="badge auth-btn warning" id="authHeaderBadge" title="Go to iCloud Sign-In">
+            <span id="authHeaderIcon" class="inline-ico"></span>
+            <span id="authHeaderLabel">Not Signed In</span>
+          </button>
+        </div>
       </div>
       <div id="toastBanner" class="toast hidden"></div>
 
@@ -93,7 +152,45 @@
             <h1>Live Backup Telemetry</h1>
             <p class="muted" id="phaseDetailText">Choose a storage drive and run Pre-Flight Scan or Start Backup.</p>
           </div>
+          <div class="header-actions">
+            <button type="button" class="btn secondary small-btn" id="btnCustomizeDash">
+              <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>
+              </svg>
+              <span>Customize View</span>
+            </button>
+          </div>
         </header>
+
+        <!-- Dashboard Widget Customizer -->
+        <div class="card customize-panel hidden" id="dashCustomizePanel">
+          <div class="card-head">
+            <h3>Choose Live Backup Display Modules</h3>
+            <button type="button" class="btn secondary small-btn" id="btnCloseCustomize">Done</button>
+          </div>
+          <div class="customize-grid">
+            <label class="check-row"><input type="checkbox" data-widget="progress" checked /><span>Progress Ring &amp; Summary</span></label>
+            <label class="check-row"><input type="checkbox" data-widget="net_speed" checked /><span>Network Speed Card</span></label>
+            <label class="check-row"><input type="checkbox" data-widget="disk_speed" checked /><span>Drive Write Speed Card</span></label>
+            <label class="check-row"><input type="checkbox" data-widget="drive_usage" checked /><span>Drive Usage % Card</span></label>
+            <label class="check-row"><input type="checkbox" data-widget="backup_time" checked /><span>Backup Time (Elapsed &amp; ETA)</span></label>
+            <label class="check-row"><input type="checkbox" data-widget="speed_chart" checked /><span>Live Throughput Chart</span></label>
+            <label class="check-row"><input type="checkbox" data-widget="current_file" checked /><span>Current Transfer Card</span></label>
+            <label class="check-row"><input type="checkbox" data-widget="preflight" checked /><span>Pre-Flight Summary Card</span></label>
+            <label class="check-row"><input type="checkbox" data-widget="activity_log" checked /><span>Live Activity Log</span></label>
+          </div>
+          <div class="form-row mt-md">
+            <label style="min-width:220px">Parallel Download Streams
+              <select id="dashConcurrencySel" class="input">
+                <option value="1">1 Stream (Sequential)</option>
+                <option value="4">4 Parallel Streams</option>
+                <option value="8" selected>8 Parallel Streams (Recommended Fast)</option>
+                <option value="12">12 Parallel Streams (Maximum)</option>
+              </select>
+            </label>
+          </div>
+        </div>
 
         <!-- Destination & Controls Bar -->
         <div class="card control-bar">
@@ -116,8 +213,8 @@
         </div>
 
         <!-- Hero Progress + 4 Telemetry Cards -->
-        <div class="hero-grid">
-          <div class="card progress-hero-card">
+        <div class="hero-grid" id="heroGridWrap">
+          <div class="card progress-hero-card" data-widget-panel="progress">
             <div class="ring-wrap">
               <svg class="progress-ring" viewBox="0 0 120 120">
                 <circle class="ring-bg" cx="60" cy="60" r="50" />
@@ -147,9 +244,9 @@
             </div>
           </div>
 
-          <div class="kpi-grid">
+          <div class="kpi-grid" id="kpiGridWrap">
             <!-- Network Speed -->
-            <div class="card kpi-card">
+            <div class="card kpi-card" data-widget-panel="net_speed">
               <div class="kpi-top">
                 <span class="kpi-title">Network Speed</span>
                 <span class="kpi-dot blue"></span>
@@ -160,7 +257,7 @@
             </div>
 
             <!-- Storage Drive Speed -->
-            <div class="card kpi-card">
+            <div class="card kpi-card" data-widget-panel="disk_speed">
               <div class="kpi-top">
                 <span class="kpi-title">Drive Write Speed</span>
                 <button class="link-btn small" id="btnQuickBench">Benchmark</button>
@@ -171,7 +268,7 @@
             </div>
 
             <!-- Storage Drive Usage % -->
-            <div class="card kpi-card">
+            <div class="card kpi-card" data-widget-panel="drive_usage">
               <div class="kpi-top">
                 <span class="kpi-title">Drive Usage %</span>
                 <span class="kpi-badge mono-num" id="kpiDrivePctBadge">0%</span>
@@ -184,7 +281,7 @@
             </div>
 
             <!-- Elapsed & Estimated Time -->
-            <div class="card kpi-card">
+            <div class="card kpi-card" data-widget-panel="backup_time">
               <div class="kpi-top">
                 <span class="kpi-title">Backup Time</span>
                 <span class="kpi-dot green"></span>
@@ -205,8 +302,8 @@
         </div>
 
         <!-- Speed Telemetry Chart + Current File -->
-        <div class="two-col-wide">
-          <div class="card chart-card">
+        <div class="two-col-wide" id="chartRowWrap">
+          <div class="card chart-card" data-widget-panel="speed_chart">
             <div class="card-head">
               <h3>Live Network &amp; Drive Throughput (MB/s)</h3>
               <div class="legend">
@@ -217,7 +314,7 @@
             <svg id="speedChartSvg" viewBox="0 0 640 190" preserveAspectRatio="none"></svg>
           </div>
 
-          <div class="card current-file-card">
+          <div class="card current-file-card" data-widget-panel="current_file">
             <div class="card-head">
               <h3>Current File Transfer</h3>
               <span class="badge" id="curFileBadge">IDLE</span>
@@ -236,7 +333,7 @@
         </div>
 
         <!-- Pre-Flight Summary Card -->
-        <div class="card hidden" id="preflightCard">
+        <div class="card hidden" id="preflightCard" data-widget-panel="preflight">
           <div class="card-head">
             <h3>Pre-Flight Dry Run &amp; Space Check</h3>
             <div class="btn-group">
@@ -256,7 +353,7 @@
         </div>
 
         <!-- Live Activity Log -->
-        <div class="card">
+        <div class="card" data-widget-panel="activity_log">
           <div class="card-head">
             <h3>Live Activity Log</h3>
             <span class="muted small" id="logCountLabel">0 entries</span>
@@ -273,7 +370,13 @@
             <p class="muted">Select where iCloud Vault saves your photos and videos. External drives include disconnect auto-pause protection.</p>
           </div>
           <div class="btn-group">
-            <button class="btn secondary" id="btnRefreshDrives">↻ Refresh Drives</button>
+            <button class="btn secondary" id="btnRefreshDrives">
+              <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
+                <path d="M21 3v5h-5"/>
+              </svg>
+              <span>Refresh Drives</span>
+            </button>
             <button class="btn primary" id="btnPickFolderStorage">Choose Folder via Finder…</button>
           </div>
         </header>
@@ -294,12 +397,12 @@
         </div>
       </section>
 
-      <!-- TAB 3: ICLOUD ACCOUNT & 2FA -->
+      <!-- TAB 3: ICLOUD ACCOUNT & 2FA (Navigated via Top-Right & Bottom-Left Sign-In buttons) -->
       <section class="tab-panel" id="tab-account">
         <header class="page-head">
           <div>
             <h1>Sign In to iCloud</h1>
-            <p class="muted">Credentials and session tokens are protected with macOS Keychain &amp; AES-256-GCM encryption.</p>
+            <p class="muted">Credentials and session tokens are encrypted locally via macOS Keychain &amp; AES-256-GCM.</p>
           </div>
         </header>
 
@@ -307,7 +410,6 @@
           <div class="card">
             <div class="card-head">
               <h3>iCloud Account</h3>
-              <span class="badge ok">🔒 AES-256-GCM</span>
             </div>
             <div class="form-stack">
               <label>Profile Name
@@ -352,7 +454,7 @@
         <header class="page-head">
           <div>
             <h1>Media Filters &amp; Folder Organization</h1>
-            <p class="muted">Control what gets backed up, folder naming structure, EXIF/XMP metadata, and macOS Sleep Guard.</p>
+            <p class="muted">Control download speed concurrency, folder structure, EXIF/XMP metadata, and macOS Sleep Guard.</p>
           </div>
           <button class="btn primary" id="btnSaveFilters">Save Rules</button>
         </header>
@@ -414,7 +516,7 @@
           </div>
 
           <div class="card">
-            <div class="card-head"><h3>Media Selection, Sync &amp; Safety</h3></div>
+            <div class="card-head"><h3>Media Selection, Performance &amp; Safety</h3></div>
             <div class="form-stack">
               <div class="checks-grid">
                 <label class="check-row"><input type="checkbox" id="fltPhotos" checked /><span>Photos</span></label>
@@ -428,6 +530,14 @@
               </div>
 
               <div class="form-row mt-sm">
+                <label class="grow">Parallel Download Streams
+                  <select id="fltConcurrency" class="input">
+                    <option value="1">1 Stream (Sequential)</option>
+                    <option value="4">4 Parallel Streams</option>
+                    <option value="8" selected>8 Parallel Streams (Fast Default)</option>
+                    <option value="12">12 Parallel Streams (Max)</option>
+                  </select>
+                </label>
                 <label class="grow">Recent N Items (0 = All)
                   <input type="number" min="0" id="fltRecent" class="input mono-num" value="0" />
                 </label>

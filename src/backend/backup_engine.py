@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import datetime
 import fnmatch
 import hashlib
@@ -15,6 +16,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+import requests
+from requests.adapters import HTTPAdapter
 from requests.exceptions import ChunkedEncodingError
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from tzlocal import get_localzone
@@ -55,7 +58,7 @@ from .telemetry import TelemetryTracker
 LOGGER = logging.getLogger("icloudvault.engine")
 LOGGER.setLevel(logging.INFO)
 
-CHUNK_SIZE = 65536
+CHUNK_SIZE = 262144
 SPACE_SAFETY_BUFFER_BYTES = 256 * 1024 * 1024
 
 
@@ -143,17 +146,18 @@ def _matches_exclude(filename: str, patterns_raw: str) -> bool:
 
 
 class TokenBucketLimiter:
-    """Simple sub-second token bucket rate limiter (bytes/sec, 0 = unlimited)."""
+    """Thread-safe token bucket rate limiter (bytes/sec, 0 = unlimited)."""
 
     def __init__(self, mbps: float) -> None:
+        self._lock = threading.Lock()
         self.set_limit_mbps(mbps)
         self._tokens = 0.0
         self._last = time.monotonic()
 
     def set_limit_mbps(self, mbps: float) -> None:
-        self.mbps = max(0.0, float(mbps or 0.0))
-        # Mbps -> bytes/sec (1 Mbps = 125_000 B/s)
-        self.rate_bps = self.mbps * 125_000.0
+        with self._lock:
+            self.mbps = max(0.0, float(mbps or 0.0))
+            self.rate_bps = self.mbps * 125_000.0
 
     def consume(self, num_bytes: int, cancel_event: threading.Event, pause_event: threading.Event) -> None:
         if self.rate_bps <= 0 or num_bytes <= 0:
@@ -163,15 +167,19 @@ class TokenBucketLimiter:
                 return
             while pause_event.is_set() and not cancel_event.is_set():
                 time.sleep(0.1)
-                self._last = time.monotonic()
-            now = time.monotonic()
-            elapsed = max(0.0, now - self._last)
-            self._last = now
-            self._tokens = min(self.rate_bps * 0.5, self._tokens + elapsed * self.rate_bps)
-            if self._tokens >= num_bytes:
-                self._tokens -= num_bytes
-                return
-            needed = (num_bytes - self._tokens) / self.rate_bps
+                with self._lock:
+                    self._last = time.monotonic()
+            with self._lock:
+                if self.rate_bps <= 0:
+                    return
+                now = time.monotonic()
+                elapsed = max(0.0, now - self._last)
+                self._last = now
+                self._tokens = min(self.rate_bps * 0.5, self._tokens + elapsed * self.rate_bps)
+                if self._tokens >= num_bytes:
+                    self._tokens -= num_bytes
+                    return
+                needed = (num_bytes - self._tokens) / self.rate_bps
             time.sleep(min(0.08, max(0.005, needed)))
 
 
@@ -218,6 +226,12 @@ class BackupEngine:
         self._auth_limiter = AuthRateLimiter()
 
         self._worker_lock = threading.RLock()
+        self._refresh_lock = threading.Lock()
+        self._mount_check_lock = threading.Lock()
+        self._last_mount_ok_ts = 0.0
+        self._thread_local = threading.local()
+        self._db_batch_lock = threading.Lock()
+        self._db_batch: List[Dict[str, Any]] = []
         self._worker_thread: Optional[threading.Thread] = None
         self._cancel_event = threading.Event()
         self._pause_event = threading.Event()
@@ -702,6 +716,7 @@ class BackupEngine:
 
         tasks: List[Dict[str, Any]] = []
         preview_items: List[Dict[str, Any]] = []
+        existing_db_batch: List[Dict[str, Any]] = []
         seen_count = 0
         consecutive_existing = 0
 
@@ -805,7 +820,7 @@ class BackupEngine:
                 if exists_on_disk:
                     counts["already_backed_up_count"] += 1
                     counts["already_backed_up_bytes"] += int(version.size or 0)
-                    self.db.upsert_synced_item(
+                    existing_db_batch.append(
                         {
                             "account_id": acct["id"],
                             "asset_id": photo.id,
@@ -824,6 +839,9 @@ class BackupEngine:
                             "status": "downloaded",
                         }
                     )
+                    if len(existing_db_batch) >= 500:
+                        self.db.upsert_synced_items_batch(existing_db_batch)
+                        existing_db_batch.clear()
                 else:
                     counts["to_download_count"] += 1
                     counts["to_download_bytes"] += int(version.size or 0)
@@ -920,6 +938,10 @@ class BackupEngine:
 
                 if seen_count % 50 == 0:
                     self.telemetry.phase_detail = f"Scanned {seen_count} iCloud items ({counts['to_download_count']} queued)..."
+
+        if existing_db_batch:
+            self.db.upsert_synced_items_batch(existing_db_batch)
+            existing_db_batch.clear()
 
         storage = inspect_storage_path(target_dir)
         drive_total = storage["total_bytes"]
@@ -1178,50 +1200,79 @@ class BackupEngine:
                 )
                 return
 
-            self.telemetry.set_state("running", f"Backing up {len(tasks)} items to {storage['volume_name']}...")
+            concurrency = max(1, min(16, int(settings.get("download_concurrency") or 8)))
+            self.telemetry.set_state(
+                "running",
+                f"Backing up {len(tasks)} items ({concurrency} parallel streams) to {storage['volume_name']}...",
+            )
             expected_dev = storage["st_dev"]
             expected_mount = storage["mount_point"]
             set_exif = bool(settings.get("set_exif_datetime", True))
             write_xmp = bool(settings.get("xmp_sidecar", False))
             source_album = plan.get("source_album")
             raw_policy = plan.get("raw_policy", RawTreatmentPolicy.AS_IS)
+            self._last_mount_ok_ts = time.monotonic()
 
-            for idx, task in enumerate(tasks, start=1):
-                if self._cancel_event.is_set():
-                    break
-                while self._pause_event.is_set() and not self._cancel_event.is_set():
-                    time.sleep(0.2)
-                if self._cancel_event.is_set():
-                    break
+            with self._db_batch_lock:
+                self._db_batch.clear()
 
-                ok_mount, mount_err = check_mount_intact(target_dir, expected_dev, expected_mount)
-                if not ok_mount:
-                    self._pause_event.set()
-                    self.telemetry.set_state("paused", mount_err)
-                    self.telemetry.log("error", f"Auto-paused for drive safety: {mount_err}")
-                    while self._pause_event.is_set() and not self._cancel_event.is_set():
-                        time.sleep(0.5)
-                        ok_back, _ = check_mount_intact(target_dir, expected_dev, expected_mount)
-                        if ok_back:
+            try:
+                with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="icv-dl") as pool:
+                    in_flight = set()
+                    next_idx = 0
+                    total_tasks = len(tasks)
+                    max_queued = concurrency * 2
+
+                    while next_idx < total_tasks or in_flight:
+                        if self._cancel_event.is_set():
                             break
-                    if self._cancel_event.is_set():
-                        break
-                    self.telemetry.set_state("running", "External drive reconnected — resuming...")
+                        while self._pause_event.is_set() and not self._cancel_event.is_set():
+                            time.sleep(0.2)
+                        if self._cancel_event.is_set():
+                            break
 
-                self._execute_single_task(
-                    acct=acct,
-                    icloud=icloud,
-                    task=task,
-                    idx=idx,
-                    total=len(tasks),
-                    expected_dev=expected_dev,
-                    expected_mount=expected_mount,
-                    set_exif=set_exif,
-                    write_xmp=write_xmp,
-                    source_album=source_album,
-                    tasks=tasks,
-                    raw_policy=raw_policy,
-                )
+                        ok_mount, mount_err = self._check_mount_cached(target_dir, expected_dev, expected_mount)
+                        if not ok_mount:
+                            self._pause_event.set()
+                            self.telemetry.set_state("paused", mount_err)
+                            self.telemetry.log("error", f"Auto-paused for drive safety: {mount_err}")
+                            while self._pause_event.is_set() and not self._cancel_event.is_set():
+                                time.sleep(0.5)
+                                ok_back, _ = check_mount_intact(target_dir, expected_dev, expected_mount)
+                                if ok_back:
+                                    break
+                            if self._cancel_event.is_set():
+                                break
+                            self.telemetry.set_state("running", "External drive reconnected — resuming...")
+
+                        while next_idx < total_tasks and len(in_flight) < max_queued:
+                            if self._cancel_event.is_set() or self._pause_event.is_set():
+                                break
+                            t = tasks[next_idx]
+                            fut = pool.submit(
+                                self._execute_single_task,
+                                acct=acct,
+                                icloud=icloud,
+                                task=t,
+                                idx=next_idx + 1,
+                                total=total_tasks,
+                                expected_dev=expected_dev,
+                                expected_mount=expected_mount,
+                                set_exif=set_exif,
+                                write_xmp=write_xmp,
+                                source_album=source_album,
+                                tasks=tasks,
+                                raw_policy=raw_policy,
+                            )
+                            in_flight.add(fut)
+                            next_idx += 1
+
+                        if in_flight:
+                            done, in_flight = wait(in_flight, timeout=0.25, return_when=FIRST_COMPLETED)
+                            for fut in done:
+                                fut.result()
+            finally:
+                self._flush_db_batch(force=True)
 
             snap = self.telemetry.snapshot()
             final_status = "cancelled" if self._cancel_event.is_set() else (
@@ -1278,70 +1329,133 @@ class BackupEngine:
         finally:
             self._stop_caffeinate()
 
+    def _check_mount_cached(self, target_dir: str, expected_dev: int, expected_mount: str) -> Tuple[bool, str]:
+        now = time.monotonic()
+        with self._mount_check_lock:
+            if now - self._last_mount_ok_ts < 1.0:
+                return True, "ok"
+            ok, err = check_mount_intact(target_dir, expected_dev, expected_mount)
+            if ok:
+                self._last_mount_ok_ts = now
+            return ok, err
+
+    def _get_worker_session(self, icloud: PyiCloudService) -> requests.Session:
+        """Per-thread requests.Session with pooled HTTP keep-alive and without PyiCloudSession file locks."""
+        sess: Optional[requests.Session] = getattr(self._thread_local, "cdn_session", None)
+        if sess is not None:
+            return sess
+
+        class _TimeoutAdapter(HTTPAdapter):
+            def send(self, request: Any, **kwargs: Any) -> Any:
+                kwargs.setdefault("timeout", (12, 60))
+                return super().send(request, **kwargs)
+
+        sess = requests.Session()
+        adapter = _TimeoutAdapter(pool_connections=16, pool_maxsize=16)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        base_sess = getattr(getattr(icloud, "photos", None), "session", None)
+        if base_sess is not None:
+            try:
+                sess.headers.update(dict(getattr(base_sess, "headers", {}) or {}))
+                if getattr(base_sess, "cookies", None) is not None:
+                    sess.cookies.update(base_sess.cookies)
+            except Exception:
+                pass
+        self._thread_local.cdn_session = sess
+        return sess
+
+    def _record_synced_item_fast(self, item: Dict[str, Any]) -> None:
+        batch_to_flush: Optional[List[Dict[str, Any]]] = None
+        with self._db_batch_lock:
+            self._db_batch.append(item)
+            if len(self._db_batch) >= 30:
+                batch_to_flush = list(self._db_batch)
+                self._db_batch.clear()
+        if batch_to_flush:
+            self.db.upsert_synced_items_batch(batch_to_flush)
+
+    def _flush_db_batch(self, force: bool = False) -> None:
+        batch_to_flush: Optional[List[Dict[str, Any]]] = None
+        with self._db_batch_lock:
+            if self._db_batch and (force or len(self._db_batch) >= 30):
+                batch_to_flush = list(self._db_batch)
+                self._db_batch.clear()
+        if batch_to_flush:
+            self.db.upsert_synced_items_batch(batch_to_flush)
+
     def _refresh_upcoming_urls(
         self,
         source_album: Any,
         tasks: List[Dict[str, Any]],
         start_idx: int,
         raw_policy: RawTreatmentPolicy,
-        window_size: int = 120,
+        window_size: int = 160,
+        stale_fetched_at: Optional[float] = None,
     ) -> int:
         """Re-query CloudKit around the current asset rank to obtain fresh non-expired download URLs."""
         if not tasks or start_idx >= len(tasks):
             return 0
-        target_album = tasks[start_idx].get("source_album") or source_album
-        if not target_album:
-            return 0
-        target_rank = int(tasks[start_idx].get("asset_rank", 0))
-        window_tasks = [
-            t for t in tasks[start_idx : start_idx + window_size]
-            if (t.get("source_album") or source_album) is target_album
-        ]
-        by_asset_id: Dict[str, List[Dict[str, Any]]] = {}
-        for t in window_tasks:
-            by_asset_id.setdefault(t["photo"].id, []).append(t)
+        with self._refresh_lock:
+            cur_fetched = float(tasks[start_idx].get("fetched_at", 0))
+            # Skip redundant CloudKit query only if another thread already refreshed after stale_fetched_at
+            if stale_fetched_at is not None and cur_fetched > stale_fetched_at:
+                return 1
+            if stale_fetched_at is None and (time.time() - cur_fetched) < 10.0:
+                return 1
+            target_album = tasks[start_idx].get("source_album") or source_album
+            if not target_album:
+                return 0
+            target_rank = int(tasks[start_idx].get("asset_rank", 0))
+            window_tasks = [
+                t for t in tasks[start_idx : start_idx + window_size]
+                if (t.get("source_album") or source_album) is target_album
+            ]
+            by_asset_id: Dict[str, List[Dict[str, Any]]] = {}
+            for t in window_tasks:
+                by_asset_id.setdefault(t["photo"].id, []).append(t)
 
-        if hasattr(target_album, "service_endpoint") and hasattr(target_album, "list_type"):
-            query_album: Any = PhotoAlbum(
-                target_album.params,
-                target_album.session,
-                target_album.service_endpoint,
-                target_album.name,
-                target_album.list_type,
-                target_album.obj_type,
-                query_filter=target_album.query_filter,
-                page_size=getattr(target_album, "page_size", 100),
-                zone_id=getattr(target_album, "_zone_id", None),
-            )
-            query_album.offset = max(0, target_rank - 10)
-        else:
-            query_album = target_album
+            if hasattr(target_album, "service_endpoint") and hasattr(target_album, "list_type"):
+                query_album: Any = PhotoAlbum(
+                    target_album.params,
+                    target_album.session,
+                    target_album.service_endpoint,
+                    target_album.name,
+                    target_album.list_type,
+                    target_album.obj_type,
+                    query_filter=target_album.query_filter,
+                    page_size=getattr(target_album, "page_size", 100),
+                    zone_id=getattr(target_album, "_zone_id", None),
+                )
+                query_album.offset = max(0, target_rank - 10)
+            else:
+                query_album = target_album
 
-        refreshed = 0
-        now = time.time()
-        for scanned, fresh_photo in enumerate(query_album):
-            if self._cancel_event.is_set() or scanned > window_size + 120:
-                break
-            matching = by_asset_id.pop(fresh_photo.id, None)
-            if not matching:
-                continue
-            try:
-                versions_map = fresh_photo.versions_with_raw_policy(raw_policy)
-            except Exception:
-                continue
-            for t in matching:
-                sz = t["size_enum"]
-                if sz in versions_map:
-                    t["photo"] = fresh_photo
-                    t["version"] = versions_map[sz]
-                    t["fetched_at"] = now
-                    refreshed += 1
-            if not by_asset_id:
-                break
+            refreshed = 0
+            now = time.time()
+            for scanned, fresh_photo in enumerate(query_album):
+                if self._cancel_event.is_set() or scanned > window_size + 120:
+                    break
+                matching = by_asset_id.pop(fresh_photo.id, None)
+                if not matching:
+                    continue
+                try:
+                    versions_map = fresh_photo.versions_with_raw_policy(raw_policy)
+                except Exception:
+                    continue
+                for t in matching:
+                    sz = t["size_enum"]
+                    if sz in versions_map:
+                        t["photo"] = fresh_photo
+                        t["version"] = versions_map[sz]
+                        t["fetched_at"] = now
+                        refreshed += 1
+                if not by_asset_id:
+                    break
 
-        if refreshed > 0:
-            self.telemetry.log("info", f"Refreshed fresh iCloud download URLs for {refreshed} queued items.")
-        return refreshed
+            if refreshed > 0:
+                self.telemetry.log("info", f"Refreshed fresh iCloud download URLs for {refreshed} queued items.")
+            return refreshed
 
     def _execute_single_task(
         self,
@@ -1358,7 +1472,6 @@ class BackupEngine:
         tasks: Optional[List[Dict[str, Any]]] = None,
         raw_policy: RawTreatmentPolicy = RawTreatmentPolicy.AS_IS,
     ) -> None:
-        # Proactively refresh CloudKit CDN URLs if >10 minutes have elapsed since scan
         if (
             tasks is not None
             and source_album is not None
@@ -1381,8 +1494,8 @@ class BackupEngine:
         temp_path = os.path.join(os.path.dirname(download_path), f"{checksum32}.part")
 
         initial_offset = os.path.getsize(temp_path) if os.path.exists(temp_path) else 0
-        self.telemetry.set_current_file(task["filename"], task["media_type"], expected_size, initial_offset)
-        self.telemetry.phase_detail = f"Downloading ({idx}/{total}): {task['filename']}"
+        self.telemetry.start_file_transfer(idx, task["filename"], task["media_type"], expected_size, initial_offset)
+        self.telemetry.phase_detail = f"Downloading ({self.telemetry.completed_items}/{total}): {task['filename']}"
 
         if initial_offset > 0:
             with self.telemetry._lock:
@@ -1392,125 +1505,135 @@ class BackupEngine:
         sha256_hex = ""
         err_msg = ""
         url_refreshed_for_item = False
+        worker_session = self._get_worker_session(icloud)
 
-        for attempt in range(3):
-            if self._cancel_event.is_set():
-                return
-            photo = task["photo"]
-            version = task["version"]
-            try:
-                append_mode = os.path.exists(temp_path)
-                current_size = os.path.getsize(temp_path) if append_mode else 0
-                if expected_size > 0 and current_size > expected_size:
-                    os.remove(temp_path)
-                    append_mode = False
-                    current_size = 0
-
-                resp = photo.download(icloud.photos.session, version.url, current_size)
+        try:
+            for attempt in range(3):
+                if self._cancel_event.is_set():
+                    return
+                photo = task["photo"]
+                version = task["version"]
+                attempt_fetched_at = float(task.get("fetched_at", 0))
                 try:
-                    if resp.status_code == 410:
-                        raise PyiCloudAPIResponseException("Gone", "410")
-                    if not resp.ok:
-                        raise RuntimeError(f"HTTP {resp.status_code} downloading {task['filename']}")
-
-                    body_start = icloudpd_download.content_range_start(resp)
-                    if append_mode and body_start != current_size:
-                        if body_start != 0:
-                            raise RuntimeError(f"Unexpected Content-Range offset {body_start} != {current_size}")
+                    append_mode = os.path.exists(temp_path)
+                    current_size = os.path.getsize(temp_path) if append_mode else 0
+                    if expected_size > 0 and current_size > expected_size:
+                        os.remove(temp_path)
                         append_mode = False
                         current_size = 0
 
-                    hasher = hashlib.sha256() if not append_mode else None
-                    with open(temp_path, "ab" if append_mode else "wb") as f:
-                        for chunk in resp.iter_content(chunk_size=CHUNK_SIZE):
-                            if self._cancel_event.is_set():
-                                return
-                            while self._pause_event.is_set() and not self._cancel_event.is_set():
-                                time.sleep(0.15)
-                            if self._cancel_event.is_set():
-                                return
-                            if not chunk:
-                                continue
+                    resp = photo.download(worker_session, version.url, current_size)
+                    try:
+                        if resp.status_code == 410:
+                            raise PyiCloudAPIResponseException("Gone", "410")
+                        if not resp.ok:
+                            raise RuntimeError(f"HTTP {resp.status_code} downloading {task['filename']}")
 
-                            self._rate_limiter.consume(len(chunk), self._cancel_event, self._pause_event)
-                            if self._cancel_event.is_set():
-                                return
+                        body_start = icloudpd_download.content_range_start(resp)
+                        if append_mode and body_start != current_size:
+                            if body_start != 0:
+                                raise RuntimeError(f"Unexpected Content-Range offset {body_start} != {current_size}")
+                            append_mode = False
+                            current_size = 0
 
-                            ok_mount, mount_err = check_mount_intact(target_root, expected_dev, expected_mount)
-                            if not ok_mount:
-                                raise OSError(mount_err)
+                        hasher = hashlib.sha256() if not append_mode else None
+                        with open(temp_path, "ab" if append_mode else "wb") as f:
+                            for chunk in resp.iter_content(chunk_size=CHUNK_SIZE):
+                                if self._cancel_event.is_set():
+                                    return
+                                while self._pause_event.is_set() and not self._cancel_event.is_set():
+                                    time.sleep(0.15)
+                                if self._cancel_event.is_set():
+                                    return
+                                if not chunk:
+                                    continue
 
-                            self.telemetry.add_network_bytes(len(chunk))
-                            f.write(chunk)
-                            self.telemetry.add_disk_bytes(len(chunk))
-                            if hasher is not None:
-                                hasher.update(chunk)
+                                self._rate_limiter.consume(len(chunk), self._cancel_event, self._pause_event)
+                                if self._cancel_event.is_set():
+                                    return
 
-                    final_size = os.path.getsize(temp_path)
-                    if expected_size and final_size < expected_size:
-                        continue  # resume remainder in next loop iteration
-                    if expected_size and final_size != expected_size:
-                        os.remove(temp_path)
-                        raise RuntimeError(f"Size mismatch ({final_size} != {expected_size})")
+                                ok_mount, mount_err = self._check_mount_cached(target_root, expected_dev, expected_mount)
+                                if not ok_mount:
+                                    raise OSError(mount_err)
 
-                    if hasher is None:
-                        hasher = hashlib.sha256()
-                        with open(temp_path, "rb") as rf:
-                            while True:
-                                buf = rf.read(262144)
-                                if not buf:
-                                    break
-                                hasher.update(buf)
-                    sha256_hex = hasher.hexdigest()
+                                self.telemetry.add_transfer_bytes(idx, len(chunk))
+                                f.write(chunk)
+                                self.telemetry.add_disk_bytes(len(chunk))
+                                if hasher is not None:
+                                    hasher.update(chunk)
 
-                    os.replace(temp_path, download_path)
-                    if set_exif and task["filename"].lower().endswith((".jpg", ".jpeg")):
-                        if not exif_datetime.get_photo_exif(LOGGER, download_path):
-                            exif_datetime.set_photo_exif(
+                        final_size = os.path.getsize(temp_path)
+                        if expected_size and final_size < expected_size:
+                            continue
+                        if expected_size and final_size != expected_size:
+                            os.remove(temp_path)
+                            raise RuntimeError(f"Size mismatch ({final_size} != {expected_size})")
+
+                        if hasher is None:
+                            hasher = hashlib.sha256()
+                            with open(temp_path, "rb") as rf:
+                                while True:
+                                    buf = rf.read(262144)
+                                    if not buf:
+                                        break
+                                    hasher.update(buf)
+                        sha256_hex = hasher.hexdigest()
+
+                        os.replace(temp_path, download_path)
+                        if set_exif and task["filename"].lower().endswith((".jpg", ".jpeg")):
+                            if not exif_datetime.get_photo_exif(LOGGER, download_path):
+                                exif_datetime.set_photo_exif(
+                                    LOGGER,
+                                    download_path,
+                                    task["created_local"].strftime("%Y:%m:%d %H:%M:%S"),
+                                )
+                        icloudpd_download.set_utime(download_path, task["created_local"])
+                        if write_xmp and not task["is_live_photo"]:
+                            generate_xmp_file(
                                 LOGGER,
                                 download_path,
-                                task["created_local"].strftime("%Y:%m:%d %H:%M:%S"),
+                                photo._asset_record,
+                                False,
+                                task["size_enum"]
+                                if isinstance(task["size_enum"], AssetVersionSize)
+                                else AssetVersionSize.ORIGINAL,
                             )
-                    icloudpd_download.set_utime(download_path, task["created_local"])
-                    if write_xmp and not task["is_live_photo"]:
-                        generate_xmp_file(
-                            LOGGER,
-                            download_path,
-                            photo._asset_record,
-                            False,
-                            task["size_enum"]
-                            if isinstance(task["size_enum"], AssetVersionSize)
-                            else AssetVersionSize.ORIGINAL,
-                        )
-                    success = True
-                    break
-                finally:
-                    resp.close()
+                        success = True
+                        break
+                    finally:
+                        resp.close()
 
-            except PyiCloudAPIResponseException as exc:
-                err_msg = str(exc)
-                if "Invalid global session" in err_msg:
-                    icloud.authenticate()
-                    if tasks is not None and source_album is not None:
-                        self._refresh_upcoming_urls(source_album, tasks, idx - 1, raw_policy)
-                elif ("410" in err_msg or "Gone" in err_msg) and not url_refreshed_for_item:
-                    url_refreshed_for_item = True
-                    if tasks is not None and source_album is not None:
-                        refreshed = self._refresh_upcoming_urls(source_album, tasks, idx - 1, raw_policy)
-                        if refreshed > 0:
-                            continue
-                    time.sleep(1)
-                else:
-                    time.sleep((attempt + 1) * 2)
-            except (ChunkedEncodingError, RequestsConnectionError, PyiCloudConnectionErrorException) as exc:
-                err_msg = str(exc)
-                time.sleep((attempt + 1) * 2)
-            except OSError as exc:
-                err_msg = str(exc)
-                break
-            except Exception as exc:
-                err_msg = str(exc)
-                break
+                except PyiCloudAPIResponseException as exc:
+                    err_msg = str(exc)
+                    if "Invalid global session" in err_msg:
+                        with self._auth_lock:
+                            icloud.authenticate()
+                        if tasks is not None and source_album is not None:
+                            self._refresh_upcoming_urls(
+                                source_album, tasks, idx - 1, raw_policy, stale_fetched_at=attempt_fetched_at
+                            )
+                    elif ("410" in err_msg or "Gone" in err_msg) and not url_refreshed_for_item:
+                        url_refreshed_for_item = True
+                        if tasks is not None and source_album is not None:
+                            refreshed = self._refresh_upcoming_urls(
+                                source_album, tasks, idx - 1, raw_policy, stale_fetched_at=attempt_fetched_at
+                            )
+                            if refreshed > 0:
+                                continue
+                        time.sleep(0.5)
+                    else:
+                        time.sleep((attempt + 1) * 1.5)
+                except (ChunkedEncodingError, RequestsConnectionError, PyiCloudConnectionErrorException) as exc:
+                    err_msg = str(exc)
+                    time.sleep((attempt + 1) * 1.5)
+                except OSError as exc:
+                    err_msg = str(exc)
+                    break
+                except Exception as exc:
+                    err_msg = str(exc)
+                    break
+        finally:
+            self.telemetry.finish_file_transfer(idx)
 
         with self.telemetry._lock:
             self.telemetry.completed_items += 1
@@ -1519,7 +1642,7 @@ class BackupEngine:
             else:
                 self.telemetry.failed_items += 1
 
-        self.db.upsert_synced_item(
+        self._record_synced_item_fast(
             {
                 "account_id": acct["id"],
                 "asset_id": photo.id,

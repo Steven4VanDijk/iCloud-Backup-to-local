@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.0 (2026-12-04)
+- **Up to 10x faster backup & scanning**: Added concurrent multi-stream downloads (`ThreadPoolExecutor`, 8 parallel streams by default, configurable 1–12), thread-local pooled HTTP keep-alive sessions bypassing `PyiCloudSession` per-file disk rewrites, 256 KB stream buffers, lock-guarded `410 Gone` refreshes, and bulk SQLite batch upserts (`WAL` + `synchronous=NORMAL`).
+- **Customizable Live Backup View**: Added "Customize View" panel to toggle individual Live Backup cards/widgets and adjust parallel stream concurrency.
+- **Collapsible Menu Bar**: Added hide/show toggle button on the left sidebar (`sidebar_collapsed` persisted).
+- **Professional Vector Icon Pack**: Replaced all emojis across the UI with clean Lucide-style inline SVG vector icons.
+- **Account Menu Simplification**: Removed the iCloud Account nav link from the left sidebar (accessible via the reactive top-right and bottom-left Sign-In buttons) and removed the green `AES-256-GCM` badge next to `iCloud Account`.
+
 ## v1.2.4 (2026-12-04)
 - Fixed ETA still jumping after long scans: excluded `scanning` time from download throughput average (`_dl_elapsed_s`), added a 120-second sliding byte-rate window (`_eta_window`) including inter-file pauses, and clamped ETA updates to a 15-second cadence with max ±5% change per update.
 

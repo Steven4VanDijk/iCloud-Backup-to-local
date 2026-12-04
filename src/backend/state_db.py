@@ -39,6 +39,19 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "prevent_sleep": True,
     "verify_checksum_after": True,
     "bandwidth_limit_mbps": 0.0,
+    "download_concurrency": 8,
+    "sidebar_collapsed": False,
+    "dashboard_widgets": {
+        "progress": True,
+        "net_speed": True,
+        "disk_speed": True,
+        "drive_usage": True,
+        "backup_time": True,
+        "speed_chart": True,
+        "current_file": True,
+        "preflight": True,
+        "activity_log": True,
+    },
     "theme": "auto",
     "automation_enabled": False,
     "automation_on_mount": False,
@@ -84,6 +97,7 @@ class StateDB:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
         try:
             yield conn
@@ -453,56 +467,63 @@ class StateDB:
             return out
 
     def upsert_synced_item(self, item: Dict[str, Any]) -> None:
+        self.upsert_synced_items_batch([item])
+
+    def upsert_synced_items_batch(self, items: List[Dict[str, Any]]) -> None:
+        if not items:
+            return
         now = time.time()
-        with self._lock, self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO synced_items(
-                    account_id, asset_id, version_key, filename, rel_path, full_path,
-                    target_root, size_bytes, sha256, checksum_b64, media_type,
-                    is_screenshot, is_live_photo, album_name, created_ts,
-                    status, error_msg, verified_at, updated_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(account_id, asset_id, version_key, target_root) DO UPDATE SET
-                    filename = excluded.filename,
-                    rel_path = excluded.rel_path,
-                    full_path = excluded.full_path,
-                    size_bytes = excluded.size_bytes,
-                    sha256 = CASE WHEN excluded.sha256 != '' THEN excluded.sha256 ELSE synced_items.sha256 END,
-                    checksum_b64 = excluded.checksum_b64,
-                    media_type = excluded.media_type,
-                    is_screenshot = excluded.is_screenshot,
-                    is_live_photo = excluded.is_live_photo,
-                    album_name = excluded.album_name,
-                    created_ts = excluded.created_ts,
-                    status = excluded.status,
-                    error_msg = excluded.error_msg,
-                    verified_at = COALESCE(excluded.verified_at, synced_items.verified_at),
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    item.get("account_id"),
-                    item["asset_id"],
-                    item.get("version_key", "original"),
-                    item["filename"],
-                    item["rel_path"],
-                    item["full_path"],
-                    item["target_root"],
-                    int(item.get("size_bytes", 0)),
-                    item.get("sha256", ""),
-                    item.get("checksum_b64", ""),
-                    item.get("media_type", "photo"),
-                    int(bool(item.get("is_screenshot", False))),
-                    int(bool(item.get("is_live_photo", False))),
-                    item.get("album_name", ""),
-                    float(item.get("created_ts", 0.0)),
-                    item.get("status", "downloaded"),
-                    item.get("error_msg", ""),
-                    item.get("verified_at"),
-                    now,
-                ),
+        sql = """
+            INSERT INTO synced_items(
+                account_id, asset_id, version_key, filename, rel_path, full_path,
+                target_root, size_bytes, sha256, checksum_b64, media_type,
+                is_screenshot, is_live_photo, album_name, created_ts,
+                status, error_msg, verified_at, updated_at
             )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(account_id, asset_id, version_key, target_root) DO UPDATE SET
+                filename = excluded.filename,
+                rel_path = excluded.rel_path,
+                full_path = excluded.full_path,
+                size_bytes = excluded.size_bytes,
+                sha256 = CASE WHEN excluded.sha256 != '' THEN excluded.sha256 ELSE synced_items.sha256 END,
+                checksum_b64 = excluded.checksum_b64,
+                media_type = excluded.media_type,
+                is_screenshot = excluded.is_screenshot,
+                is_live_photo = excluded.is_live_photo,
+                album_name = excluded.album_name,
+                created_ts = excluded.created_ts,
+                status = excluded.status,
+                error_msg = excluded.error_msg,
+                verified_at = COALESCE(excluded.verified_at, synced_items.verified_at),
+                updated_at = excluded.updated_at
+        """
+        rows = [
+            (
+                item.get("account_id"),
+                item["asset_id"],
+                item.get("version_key", "original"),
+                item["filename"],
+                item["rel_path"],
+                item["full_path"],
+                item["target_root"],
+                int(item.get("size_bytes", 0)),
+                item.get("sha256", ""),
+                item.get("checksum_b64", ""),
+                item.get("media_type", "photo"),
+                int(bool(item.get("is_screenshot", False))),
+                int(bool(item.get("is_live_photo", False))),
+                item.get("album_name", ""),
+                float(item.get("created_ts", 0.0)),
+                item.get("status", "downloaded"),
+                item.get("error_msg", ""),
+                item.get("verified_at"),
+                now,
+            )
+            for item in items
+        ]
+        with self._lock, self._connect() as conn:
+            conn.executemany(sql, rows)
 
     def get_failed_items(
         self, target_root: Optional[str] = None, account_id: Optional[int] = None

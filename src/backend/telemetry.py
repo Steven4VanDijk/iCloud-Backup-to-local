@@ -92,6 +92,7 @@ class TelemetryTracker:
             self.current_file_type: str = ""
             self.current_file_bytes: int = 0
             self.current_file_total: int = 0
+            self._active_transfers: Dict[int, Dict[str, Any]] = {}
 
             # Instantaneous / smoothed throughput
             self._interval_net_bytes: int = 0
@@ -257,6 +258,45 @@ class TelemetryTracker:
             self.current_file_bytes = initial_offset
             self.current_file_total = max(0, total_bytes)
 
+    def start_file_transfer(
+        self, task_idx: int, filename: str, media_type: str, total_bytes: int, initial_offset: int = 0
+    ) -> None:
+        with self._lock:
+            self._active_transfers[task_idx] = {
+                "filename": filename,
+                "media_type": media_type,
+                "bytes": initial_offset,
+                "total": max(0, total_bytes),
+            }
+            self._sync_primary_transfer()
+
+    def add_transfer_bytes(self, task_idx: int, count: int) -> None:
+        if count <= 0:
+            return
+        with self._lock:
+            self._interval_net_bytes += count
+            self.downloaded_bytes += count
+            entry = self._active_transfers.get(task_idx)
+            if entry is not None:
+                entry["bytes"] += count
+            self._sync_primary_transfer()
+
+    def finish_file_transfer(self, task_idx: int) -> None:
+        with self._lock:
+            self._active_transfers.pop(task_idx, None)
+            self._sync_primary_transfer()
+
+    def _sync_primary_transfer(self) -> None:
+        if not self._active_transfers:
+            return
+        # Show the largest/first active stream cleanly
+        first = next(iter(self._active_transfers.values()))
+        extra = len(self._active_transfers) - 1
+        self.current_file = f"{first['filename']} (+{extra} parallel)" if extra > 0 else first["filename"]
+        self.current_file_type = first["media_type"]
+        self.current_file_bytes = first["bytes"]
+        self.current_file_total = first["total"]
+
     def log(self, level: str, message: str) -> None:
         with self._lock:
             self._logs.append(
@@ -391,6 +431,7 @@ class TelemetryTracker:
                 "current_file_bytes": self.current_file_bytes,
                 "current_file_total": self.current_file_total,
                 "current_file_percent": file_pct,
+                "active_streams": len(self._active_transfers),
                 "net_mbytes_s": round(self.net_mbytes_s, 2),
                 "net_mbps": round(self.net_mbps, 2),
                 "sys_net_mbytes_s": round(self._sys_net_rx_mbytes_s, 2),

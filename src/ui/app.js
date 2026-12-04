@@ -25,6 +25,52 @@
   };
 
   const $ = (id) => document.getElementById(id);
+
+  const SVG_ICONS = {
+    cloud: `<svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>`,
+    lock: `<svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+    key: `<svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>`,
+  };
+
+  function applySidebarCollapsed(collapsed) {
+    const isHidden = Boolean(collapsed);
+    $("appShell").classList.toggle("sidebar-hidden", isHidden);
+    $("btnShowSidebar").classList.toggle("hidden", !isHidden);
+  }
+
+  function applyDashboardWidgets(widgets) {
+    const w = Object.assign(
+      {
+        progress: true,
+        net_speed: true,
+        disk_speed: true,
+        drive_usage: true,
+        backup_time: true,
+        speed_chart: true,
+        current_file: true,
+        preflight: true,
+        activity_log: true,
+      },
+      widgets || {}
+    );
+    document.querySelectorAll("[data-widget]").forEach((cb) => {
+      cb.checked = w[cb.dataset.widget] !== false;
+    });
+    document.querySelectorAll("[data-widget-panel]").forEach((panel) => {
+      const key = panel.dataset.widgetPanel;
+      if (key === "preflight") return; // preflight also depends on scan presence
+      panel.classList.toggle("hidden", w[key] === false);
+    });
+    const anyKpi = ["net_speed", "disk_speed", "drive_usage", "backup_time"].some((k) => w[k] !== false);
+    $("kpiGridWrap").classList.toggle("hidden", !anyKpi);
+    $("heroGridWrap").classList.toggle("hidden", w.progress === false && !anyKpi);
+    $("heroGridWrap").classList.toggle("single-col", w.progress === false || !anyKpi);
+
+    const hasChart = w.speed_chart !== false;
+    const hasCur = w.current_file !== false;
+    $("chartRowWrap").classList.toggle("hidden", !hasChart && !hasCur);
+    $("chartRowWrap").classList.toggle("single-col", hasChart !== hasCur);
+  }
   const esc = (s) =>
     String(s ?? "")
       .replace(/&/g, "&amp;")
@@ -184,7 +230,7 @@
     $("sidebarDot").className = `dot ${st}`;
 
     $("phaseDetailText").textContent = t.phase_detail || "Ready";
-    $("sleepGuardBadge").textContent = state.settings.prevent_sleep ? "☕ Sleep Guard On" : "☕ Sleep Guard Off";
+    $("sleepGuardText").textContent = state.settings.prevent_sleep ? "Sleep Guard On" : "Sleep Guard Off";
 
     const busy = ["scanning", "running", "paused", "authenticating"].includes(st);
     const paused = st === "paused";
@@ -297,7 +343,8 @@
 
   function renderPreflight(pf) {
     const card = $("preflightCard");
-    if (!pf) {
+    const w = state.settings.dashboard_widgets || {};
+    if (!pf || w.preflight === false) {
       card.classList.add("hidden");
       return;
     }
@@ -387,30 +434,36 @@
     const auth = state.auth || {};
     const acct = auth.account;
     const topBtn = $("authHeaderBadge");
+    const topIcon = $("authHeaderIcon");
+    const topLabel = $("authHeaderLabel");
     const sideLabel = $("sidebarAccountMini");
     const sideDot = $("sidebarAcctDot");
 
     if (auth.requires_mfa) {
       sideLabel.textContent = "2FA Required · Verify";
       sideDot.className = "dot need_mfa";
-      topBtn.textContent = "🔐 2FA Required · Enter Code →";
+      topIcon.innerHTML = SVG_ICONS.key;
+      topLabel.textContent = "2FA Required · Enter Code";
       topBtn.className = "badge auth-btn warning";
     } else if (auth.authenticated && acct) {
       const displayName = acct.label || acct.apple_id;
       sideLabel.textContent = displayName;
       sideDot.className = "dot completed";
-      topBtn.textContent = `☁️ ${displayName}`;
+      topIcon.innerHTML = SVG_ICONS.cloud;
+      topLabel.textContent = displayName;
       topBtn.className = "badge auth-btn ok";
     } else if (acct) {
       const displayName = acct.label || acct.apple_id;
       sideLabel.textContent = `${displayName} · Sign In`;
       sideDot.className = "dot paused";
-      topBtn.textContent = `🔒 ${displayName} · Sign In →`;
+      topIcon.innerHTML = SVG_ICONS.lock;
+      topLabel.textContent = `${displayName} · Sign In`;
       topBtn.className = "badge auth-btn warning";
     } else {
       sideLabel.textContent = "Sign In to iCloud";
       sideDot.className = "dot idle";
-      topBtn.textContent = "Not Signed In · Sign In →";
+      topIcon.innerHTML = SVG_ICONS.lock;
+      topLabel.textContent = "Not Signed In · Sign In";
       topBtn.className = "badge auth-btn warning";
     }
 
@@ -521,12 +574,17 @@
     $("fltCreatedAfter").value = s.created_after || "";
     $("fltCreatedBefore").value = s.created_before || "";
     $("fltExclude").value = s.exclude_patterns || "";
+    const conc = String(s.download_concurrency || 8);
+    if ($("fltConcurrency")) $("fltConcurrency").value = conc;
+    if ($("dashConcurrencySel")) $("dashConcurrencySel").value = conc;
     if ($("selLibrary")) $("selLibrary").value = s.library || "__ALL__";
     const bw = Number(s.bandwidth_limit_mbps || 0);
     $("bwSlider").value = bw;
     $("bwLabel").textContent = bw > 0 ? `${bw} Mbps` : "Unlimited";
     updateFolderPreview();
     applyTheme(s.theme || "auto");
+    applySidebarCollapsed(s.sidebar_collapsed);
+    applyDashboardWidgets(s.dashboard_widgets);
   }
 
   function updateFolderPreview() {
@@ -642,6 +700,45 @@
   function bindEvents() {
     $("authHeaderBadge").addEventListener("click", goToSignIn);
     $("sidebarAccountBtn").addEventListener("click", goToSignIn);
+
+    $("btnHideSidebar").addEventListener("click", async () => {
+      applySidebarCollapsed(true);
+      const res = await api("/api/settings", { method: "POST", body: { sidebar_collapsed: true } });
+      state.settings = res.settings;
+    });
+    $("btnShowSidebar").addEventListener("click", async () => {
+      applySidebarCollapsed(false);
+      const res = await api("/api/settings", { method: "POST", body: { sidebar_collapsed: false } });
+      state.settings = res.settings;
+    });
+
+    $("btnCustomizeDash").addEventListener("click", () => {
+      $("dashCustomizePanel").classList.toggle("hidden");
+    });
+    $("btnCloseCustomize").addEventListener("click", () => {
+      $("dashCustomizePanel").classList.add("hidden");
+    });
+
+    document.querySelectorAll("[data-widget]").forEach((cb) => {
+      cb.addEventListener("change", async () => {
+        const nextWidgets = Object.assign({}, state.settings.dashboard_widgets || {});
+        document.querySelectorAll("[data-widget]").forEach((el) => {
+          nextWidgets[el.dataset.widget] = el.checked;
+        });
+        applyDashboardWidgets(nextWidgets);
+        const res = await api("/api/settings", { method: "POST", body: { dashboard_widgets: nextWidgets } });
+        state.settings = res.settings;
+        renderPreflight(state.telemetry.preflight_summary);
+      });
+    });
+
+    $("dashConcurrencySel").addEventListener("change", async (e) => {
+      const val = Number(e.target.value || 8);
+      if ($("fltConcurrency")) $("fltConcurrency").value = String(val);
+      const res = await api("/api/settings", { method: "POST", body: { download_concurrency: val } });
+      state.settings = res.settings;
+      showToast(`Set parallel download streams to ${val}.`);
+    });
 
     document.querySelectorAll(".nav-item").forEach((b) =>
       b.addEventListener("click", () => switchTab(b.dataset.tab))
@@ -830,6 +927,7 @@
           xmp_sidecar: $("fltXmp").checked,
           keep_unicode: $("fltUnicode").checked,
           prevent_sleep: $("fltSleep").checked,
+          download_concurrency: Number($("fltConcurrency").value || 8),
           recent_limit: Number($("fltRecent").value || 0),
           until_found: Number($("fltUntilFound").value || 0),
           created_after: $("fltCreatedAfter").value,
@@ -838,6 +936,7 @@
         },
       });
       state.settings = res.settings;
+      if ($("dashConcurrencySel")) $("dashConcurrencySel").value = String(res.settings.download_concurrency || 8);
       showToast("Backup rules saved.");
     });
 
