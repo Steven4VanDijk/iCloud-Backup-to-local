@@ -356,8 +356,17 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
     @app.route("/api/backup/start", methods=["POST"])
     def backup_start() -> Response:
         body = request.get_json(silent=True) or {}
-        res = engine.start_backup(use_cached_plan=bool(body.get("use_cached_plan", False)))
+        res = engine.start_backup(
+            use_cached_plan=bool(body.get("use_cached_plan", False)),
+            force_full_rescan=bool(body.get("force_full_rescan", False)),
+        )
         return jsonify(res) if res.get("ok") else make_response(jsonify(res), 400)
+
+    @app.route("/api/backup/reset-checkpoint", methods=["POST"])
+    def backup_reset_checkpoint() -> Response:
+        cleared = db.clear_scan_checkpoints()
+        telemetry.log("info", "Scan checkpoint reset — next backup will scan from item #1.")
+        return jsonify({"ok": True, "cleared": cleared})
 
     @app.route("/api/backup/pause", methods=["POST"])
     def backup_pause() -> Response:

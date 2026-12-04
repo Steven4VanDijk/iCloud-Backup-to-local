@@ -8,6 +8,8 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import datetime
 import fnmatch
 import hashlib
+import itertools
+import json
 import logging
 import os
 import queue
@@ -1279,7 +1281,10 @@ class BackupEngine:
             self.telemetry.set_state("error", "Pre-flight scan failed", str(exc))
 
     def start_backup(
-        self, account_id: Optional[int] = None, use_cached_plan: bool = False
+        self,
+        account_id: Optional[int] = None,
+        use_cached_plan: bool = False,
+        force_full_rescan: bool = False,
     ) -> Dict[str, Any]:
         with self._worker_lock:
             if self.is_busy():
@@ -1292,7 +1297,7 @@ class BackupEngine:
             self.telemetry.set_state("scanning", "Preparing backup...")
             self._worker_thread = threading.Thread(
                 target=self._run_backup_worker,
-                args=(account_id, settings, use_cached_plan),
+                args=(account_id, settings, use_cached_plan, force_full_rescan),
                 name="icloud-backup",
                 daemon=True,
             )
@@ -1376,6 +1381,46 @@ class BackupEngine:
                     for fut in done:
                         fut.result()
 
+    @staticmethod
+    def _filters_signature(settings: Dict[str, Any]) -> str:
+        payload = {
+            "size": settings.get("size", "original"),
+            "live_photo_size": settings.get("live_photo_size", "original"),
+            "live_photo_mov_policy": settings.get("live_photo_mov_policy", "suffix"),
+            "raw_policy": settings.get("raw_policy", "as-is"),
+            "folder_structure": settings.get("folder_structure", "{:%Y/%m/%d}"),
+            "include_photos": bool(settings.get("include_photos", True)),
+            "include_videos": bool(settings.get("include_videos", True)),
+            "include_live_photos": bool(settings.get("include_live_photos", True)),
+            "include_screenshots": bool(settings.get("include_screenshots", True)),
+            "created_after": settings.get("created_after", ""),
+            "created_before": settings.get("created_before", ""),
+            "exclude_patterns": settings.get("exclude_patterns", ""),
+            "recent_limit": int(settings.get("recent_limit") or 0),
+            "until_found": int(settings.get("until_found") or 0),
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+
+    @staticmethod
+    def _clone_album_with_offset(source_album: Any, offset: int) -> Any:
+        if offset <= 0:
+            return source_album
+        if hasattr(source_album, "service_endpoint") and hasattr(source_album, "list_type"):
+            cloned = PhotoAlbum(
+                source_album.params,
+                source_album.session,
+                source_album.service_endpoint,
+                source_album.name,
+                source_album.list_type,
+                source_album.obj_type,
+                query_filter=source_album.query_filter,
+                page_size=getattr(source_album, "page_size", 100),
+                zone_id=getattr(source_album, "_zone_id", None),
+            )
+            cloned.offset = offset
+            return cloned
+        return itertools.islice(source_album, offset, None)
+
     def _run_streaming_backup(
         self,
         acct: Dict[str, Any],
@@ -1388,6 +1433,7 @@ class BackupEngine:
         expected_mount: str,
         set_exif: bool,
         write_xmp: bool,
+        force_full_rescan: bool = False,
     ) -> Tuple[bool, int]:
         """Stream CloudKit pages in a producer thread directly into download workers with backpressure.
 
@@ -1402,6 +1448,35 @@ class BackupEngine:
         if self._cancel_event.is_set():
             return False, 0
 
+        cur_counts = [int(b["count"]) for b in ctx["libraries_breakdown"]]
+        filters_sig = self._filters_signature(settings)
+        checkpoint = (
+            None
+            if force_full_rescan
+            else self.db.get_scan_checkpoint(
+                acct["id"], target_dir, ctx["library_name"], ctx["album_name"], filters_sig
+            )
+        )
+        lib_start_offsets: List[int] = [0] * len(cur_counts)
+        if checkpoint and ctx["recent_limit"] == 0 and ctx["until_found"] == 0:
+            prev_counts = checkpoint.get("lib_counts") or []
+            if checkpoint["completed"]:
+                for i, cur_c in enumerate(cur_counts):
+                    prev_c = int(prev_counts[i]) if i < len(prev_counts) else cur_c
+                    if prev_c > 100:
+                        lib_start_offsets[i] = max(0, min(cur_c, prev_c) - 100)
+            else:
+                cp_lib = int(checkpoint.get("lib_idx", 0))
+                cp_off = int(checkpoint.get("next_offset", 0))
+                for i, cur_c in enumerate(cur_counts):
+                    if i < cp_lib:
+                        lib_start_offsets[i] = cur_c
+                    elif i == cp_lib:
+                        prev_c = int(prev_counts[i]) if i < len(prev_counts) else cur_c
+                        deleted_delta = max(0, prev_c - cur_c)
+                        lib_start_offsets[i] = max(0, min(cur_c, cp_off - deleted_delta - 100))
+
+        total_resumed_offset = sum(lib_start_offsets)
         lib_total = (
             min(ctx["album_total"], ctx["recent_limit"])
             if ctx["recent_limit"] > 0 and ctx["album_total"] > 0
@@ -1410,10 +1485,17 @@ class BackupEngine:
         with self.telemetry._lock:
             self.telemetry.streaming_scan_active = True
             self.telemetry.library_total_items = lib_total
-            self.telemetry.scanned_library_assets = 0
+            self.telemetry.stream_resume_offset = total_resumed_offset
+            self.telemetry.scanned_library_assets = total_resumed_offset
+            self.telemetry.skipped_items = total_resumed_offset
 
         album_suffix = f" / {ctx['album_name']}" if ctx["album_name"] else ""
         self.telemetry.log("info", f"Streaming iCloud scan & backup: {ctx['lib_desc']}{album_suffix}...")
+        if total_resumed_offset > 0:
+            self.telemetry.log(
+                "info",
+                f"Fast checkpoint resume: skipping ~{total_resumed_offset} already-verified items (starting directly at offset {total_resumed_offset}).",
+            )
         self.telemetry.set_state(
             "running",
             f"Streaming scan & backup ({concurrency} parallel streams) to {storage['volume_name']}...",
@@ -1424,8 +1506,37 @@ class BackupEngine:
         stop_producer = threading.Event()
         producer_error: List[Exception] = []
         counts = self._empty_scan_counts()
+        counts["already_backed_up_count"] = total_resumed_offset
         source_album_default = ctx["lib_sources"][0][2] if ctx["lib_sources"] else None
         raw_policy = ctx["raw_policy"]
+
+        rank_lock = threading.Lock()
+        pending_ranks: Dict[Tuple[int, int], int] = {}
+        cur_scan_pos: List[int] = [0, 0]
+        has_failure = False
+
+        def _save_checkpoint(completed_flag: bool = False) -> None:
+            if ctx["recent_limit"] > 0 or ctx["until_found"] > 0:
+                return
+            with rank_lock:
+                if pending_ranks:
+                    save_lib, save_off = min(pending_ranks.keys())
+                else:
+                    save_lib, save_off = cur_scan_pos[0], cur_scan_pos[1]
+            try:
+                self.db.upsert_scan_checkpoint(
+                    acct["id"],
+                    target_dir,
+                    ctx["library_name"],
+                    ctx["album_name"],
+                    filters_sig,
+                    save_lib,
+                    save_off,
+                    cur_counts,
+                    completed=completed_flag,
+                )
+            except Exception:
+                pass
 
         def _put_with_cancel(item: Optional[Dict[str, Any]]) -> bool:
             while not self._cancel_event.is_set() and not stop_producer.is_set():
@@ -1445,13 +1556,20 @@ class BackupEngine:
             recent_limit = ctx["recent_limit"]
             until_found = ctx["until_found"]
             try:
-                for _lib_label, _lib_obj, source_album in ctx["lib_sources"]:
+                for lib_idx, (_lib_label, _lib_obj, source_album) in enumerate(ctx["lib_sources"]):
                     if self._cancel_event.is_set() or stop_producer.is_set():
                         break
                     if recent_limit > 0 and seen_count >= recent_limit:
                         break
-                    lib_rank = 0
-                    for photo in source_album:
+                    start_off = lib_start_offsets[lib_idx] if lib_idx < len(lib_start_offsets) else 0
+                    if lib_idx < len(cur_counts) and cur_counts[lib_idx] > 0 and start_off >= cur_counts[lib_idx]:
+                        with rank_lock:
+                            cur_scan_pos[0] = lib_idx + 1
+                            cur_scan_pos[1] = 0
+                        continue
+                    iter_album = self._clone_album_with_offset(source_album, start_off)
+                    lib_rank = start_off
+                    for photo in iter_album:
                         if self._cancel_event.is_set() or stop_producer.is_set():
                             break
                         while self._pause_event.is_set() and not self._cancel_event.is_set() and not stop_producer.is_set():
@@ -1461,6 +1579,7 @@ class BackupEngine:
 
                         seen_count += 1
                         lib_rank += 1
+                        rank_0 = lib_rank - 1
                         if recent_limit > 0 and seen_count > recent_limit:
                             break
 
@@ -1470,6 +1589,9 @@ class BackupEngine:
                         if not res["matched"]:
                             with self.telemetry._lock:
                                 self.telemetry.scanned_library_assets += 1
+                            with rank_lock:
+                                cur_scan_pos[0] = lib_idx
+                                cur_scan_pos[1] = lib_rank
                             continue
 
                         if res["existing_db_rows"]:
@@ -1487,7 +1609,14 @@ class BackupEngine:
                                 self.telemetry.download_target_bytes += res["new_bytes"]
                                 self.telemetry.total_bytes = self.telemetry.download_target_bytes
 
+                        with rank_lock:
+                            if res["new_tasks"]:
+                                pending_ranks[(lib_idx, rank_0)] = len(res["new_tasks"])
+                            cur_scan_pos[0] = lib_idx
+                            cur_scan_pos[1] = lib_rank
+
                         for t in res["new_tasks"]:
+                            t["_cp_key"] = (lib_idx, rank_0)
                             if len(preview_items) < 200:
                                 preview_items.append(
                                     {
@@ -1500,6 +1629,9 @@ class BackupEngine:
                                 )
                             if not _put_with_cancel(t):
                                 break
+
+                        if seen_count % 100 == 0:
+                            _save_checkpoint(completed_flag=False)
 
                         if res["asset_all_present"]:
                             consecutive_existing += 1
@@ -1519,6 +1651,7 @@ class BackupEngine:
                     except Exception:
                         pass
                     existing_db_batch.clear()
+                _save_checkpoint(completed_flag=False)
                 try:
                     summary, _ = self._build_scan_summary(
                         target_dir, counts, ctx["libraries_breakdown"], preview_items
@@ -1542,6 +1675,23 @@ class BackupEngine:
         submitted_idx = 0
         space_error: Optional[RuntimeError] = None
         last_space_check = time.monotonic()
+        fut_to_cp: Dict[Any, Optional[Tuple[int, int]]] = {}
+
+        def _record_future_done(fut: Any) -> None:
+            nonlocal has_failure
+            cp_key = fut_to_cp.pop(fut, None)
+            ok = bool(fut.result())
+            if cp_key is not None:
+                with rank_lock:
+                    if ok:
+                        rem = pending_ranks.get(cp_key, 1) - 1
+                        if rem <= 0:
+                            pending_ranks.pop(cp_key, None)
+                        else:
+                            pending_ranks[cp_key] = rem
+                    else:
+                        has_failure = True
+
         try:
             with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="icv-dl") as pool:
                 in_flight = set()
@@ -1592,23 +1742,32 @@ class BackupEngine:
                             tasks=None,
                             raw_policy=raw_policy,
                         )
+                        fut_to_cp[fut] = item.get("_cp_key")
                         in_flight.add(fut)
 
                     if in_flight:
                         done, in_flight = wait(in_flight, timeout=0.15, return_when=FIRST_COMPLETED)
                         for fut in done:
-                            fut.result()
+                            _record_future_done(fut)
 
                 # Wait for any remaining started transfers cleanly if low-space triggered exit
                 if space_error is not None and in_flight:
                     done, _ = wait(in_flight)
                     for fut in done:
-                        fut.result()
+                        _record_future_done(fut)
         finally:
             stop_producer.set()
             producer_thread.join(timeout=5.0)
             with self.telemetry._lock:
                 self.telemetry.streaming_scan_active = False
+
+        clean_complete = (
+            not self._cancel_event.is_set()
+            and not producer_error
+            and space_error is None
+            and not has_failure
+        )
+        _save_checkpoint(completed_flag=clean_complete)
 
         if space_error is not None:
             raise space_error
@@ -1620,7 +1779,11 @@ class BackupEngine:
         return False, counts["already_backed_up_count"]
 
     def _run_backup_worker(
-        self, account_id: Optional[int], settings: Dict[str, Any], use_cached_plan: bool
+        self,
+        account_id: Optional[int],
+        settings: Dict[str, Any],
+        use_cached_plan: bool,
+        force_full_rescan: bool = False,
     ) -> None:
         run_id: Optional[int] = None
         target_dir = normalize_target_root(settings["target_dir"])
@@ -1747,6 +1910,7 @@ class BackupEngine:
                         expected_mount=expected_mount,
                         set_exif=set_exif,
                         write_xmp=write_xmp,
+                        force_full_rescan=force_full_rescan,
                     )
                     if self._cancel_event.is_set():
                         self.telemetry.set_state("cancelled", "Backup stopped by user")
@@ -1963,7 +2127,7 @@ class BackupEngine:
         source_album: Any = None,
         tasks: Optional[List[Dict[str, Any]]] = None,
         raw_policy: RawTreatmentPolicy = RawTreatmentPolicy.AS_IS,
-    ) -> None:
+    ) -> bool:
         refresh_tasks = tasks if tasks is not None else [task]
         refresh_idx = (idx - 1) if tasks is not None else 0
         task_album = task.get("source_album") or source_album
@@ -2011,7 +2175,7 @@ class BackupEngine:
         try:
             for attempt in range(3):
                 if self._cancel_event.is_set():
-                    return
+                    return False
                 photo = task["photo"]
                 version = task["version"]
                 attempt_fetched_at = float(task.get("fetched_at", 0))
@@ -2041,17 +2205,17 @@ class BackupEngine:
                         with open(temp_path, "ab" if append_mode else "wb", buffering=1048576) as f:
                             for chunk in resp.iter_content(chunk_size=CHUNK_SIZE):
                                 if self._cancel_event.is_set():
-                                    return
+                                    return False
                                 while self._pause_event.is_set() and not self._cancel_event.is_set():
                                     time.sleep(0.15)
                                 if self._cancel_event.is_set():
-                                    return
+                                    return False
                                 if not chunk:
                                     continue
 
                                 self._rate_limiter.consume(len(chunk), self._cancel_event, self._pause_event)
                                 if self._cancel_event.is_set():
-                                    return
+                                    return False
 
                                 ok_mount, mount_err = self._check_mount_cached(target_root, expected_dev, expected_mount)
                                 if not ok_mount:
@@ -2169,6 +2333,7 @@ class BackupEngine:
             self.telemetry.log("info", f"Saved {task['rel_path']}")
         else:
             self.telemetry.log("error", f"Failed {task['filename']}: {err_msg}")
+        return success
 
     def start_retry_failed(self, account_id: Optional[int] = None) -> Dict[str, Any]:
         """Re-run backup for failed items recorded in SQLite."""

@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.4.3 (2026-12-04)
+- **Instant Checkpoint Resume (`scan_checkpoints`)**: Eliminated the 20–30 minute CloudKit re-scan delay after stopping, restarting, or upgrading the app. `_run_streaming_backup` now persists contiguous progress (`lib_idx`, `next_offset`, `lib_counts`) in SQLite and resumes directly at the saved CloudKit `startRank` offset (with a 100-item safety overlap). Completed backups also fast-jump near the tail (`ASCENDING` assetDate order) to pick up newly added photos in seconds.
+- **Checkpoint Reset**: Added `POST /api/backup/reset-checkpoint` and a **Reset Checkpoint (Full Rescan)** button in **Filters & Organization**.
+
 ## v1.4.2 (2026-12-04)
 - **Apple HIG Native macOS Polish**: Added window frame autosave (`ICloudVaultMainWindow`), transparent unified titlebar, standard macOS `File` (`Choose Destination…` `⌘O`, `Close Window` `⌘W`), `Window` (`Minimize` `⌘M`, `Zoom`), and `Settings…` (`⌘,`) menus in `app_window.js`.
 - **Translucent Functional Layer & Accessibility**: Added translucent sidebar/toast/modal surfaces with `prefers-reduced-transparency` and `prefers-reduced-motion` fallbacks, fixed Light Mode error alert contrast (`#991b1b`), added `:focus-visible` keyboard rings, made drive/gallery cards keyboard-activatable, and added `Escape` / `ArrowLeft` / `ArrowRight` navigation in the Gallery lightbox.

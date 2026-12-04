@@ -85,6 +85,7 @@ class TelemetryTracker:
             self.streaming_scan_active: bool = False
             self.library_total_items: int = 0
             self.scanned_library_assets: int = 0
+            self.stream_resume_offset: int = 0
 
             self.total_bytes: int = 0
             self.completed_bytes: int = 0  # includes already-existing skipped bytes when dry-run mapped
@@ -324,12 +325,14 @@ class TelemetryTracker:
         if (
             self.streaming_scan_active
             and self.library_total_items > 0
-            and self.scanned_library_assets > 0
+            and self.scanned_library_assets > self.stream_resume_offset
             and self.download_target_bytes > 0
         ):
+            newly_scanned = max(1, self.scanned_library_assets - self.stream_resume_offset)
+            remaining_to_scan = max(newly_scanned, self.library_total_items - self.stream_resume_offset)
             projected = int(
                 self.download_target_bytes
-                * (self.library_total_items / self.scanned_library_assets)
+                * (remaining_to_scan / newly_scanned)
             )
             return max(self.download_target_bytes, projected)
         return self.download_target_bytes
@@ -363,7 +366,9 @@ class TelemetryTracker:
 
         dl_elapsed = self._compute_download_elapsed_seconds()
         raw_eta: Optional[float] = None
-        if self.streaming_scan_active and self.scanned_library_assets < min(100, max(1, self.library_total_items)):
+        if self.streaming_scan_active and (self.scanned_library_assets - self.stream_resume_offset) < min(
+            100, max(1, self.library_total_items - self.stream_resume_offset)
+        ):
             return self._eta_displayed_s
         target_bytes = self._effective_download_target_bytes()
         if target_bytes > 0:

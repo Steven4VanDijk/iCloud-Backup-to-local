@@ -27,7 +27,7 @@
             </svg>
           </div>
           <div>
-            <div class="brand-name">iCloud Vault <span class="muted small">v1.4.2</span></div>
+            <div class="brand-name">iCloud Vault <span class="muted small">v1.4.3</span></div>
             <div class="brand-sub">macOS Photo &amp; Video Backup</div>
           </div>
         </div>
@@ -577,6 +577,10 @@
               <label>Exclude Filename Patterns (comma-separated)
                 <input type="text" id="fltExclude" class="input mono-text" placeholder="*.PNG, IMG_E*" />
               </label>
+              <div class="form-row mt-sm" style="align-items:center; justify-content:space-between;">
+                <span class="muted small">Backups automatically resume from your last scan checkpoint.</span>
+                <button type="button" class="btn secondary small-btn" id="btnResetCheckpoint">Reset Checkpoint (Full Rescan)</button>
+              </div>
             </div>
           </div>
         </div>

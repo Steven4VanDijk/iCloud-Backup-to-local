@@ -691,6 +691,85 @@ class ICloudVaultTests(unittest.TestCase):
         self.assertTrue(body["settings"]["auto_tune_concurrency"])
         self.assertEqual(body["settings"]["download_concurrency"], body["profile"]["recommended_concurrency"])
 
+    def test_streaming_checkpoint_resume_skips_completed_offset(self) -> None:
+        t = TelemetryTracker()
+        t.start_sampler()
+        engine = BackupEngine(self.db, t)
+        acct = self.db.upsert_account("cp@icloud.com", label="CheckpointTest")
+        dt = datetime.datetime(2025, 9, 1, 10, 0, tzinfo=datetime.timezone.utc)
+
+        yielded_indices: List[int] = []
+
+        class _OffsetAwareAlbum:
+            def __init__(self, total: int = 250) -> None:
+                self.total = total
+                self.service_endpoint = "https://mock"
+                self.list_type = "CPLAsset"
+                self.obj_type = "CPLAsset"
+                self.params = {}
+                self.session = None
+                self.name = ""
+                self.query_filter = None
+                self.page_size = 100
+                self._zone_id = {"zoneName": "PrimarySync"}
+                self.offset = 0
+
+            def __len__(self) -> int:
+                return self.total
+
+            def __iter__(self):
+                for i in range(self.offset, self.total):
+                    yielded_indices.append(i)
+                    yield _FakePhotoAsset(
+                        f"cp-{i}", f"IMG_{i:04d}.JPG", f"CP_{i}_".encode() * 50, dt, AssetItemType.IMAGE
+                    )
+
+        # Simulate prior partial backup stopped at item 200 of 250
+        settings = self.db.get_settings()
+        sig = BackupEngine._filters_signature(settings)
+        self.db.upsert_scan_checkpoint(
+            acct["id"],
+            str(self.backup_dir.resolve()),
+            settings["library"],
+            settings["album"],
+            sig,
+            lib_idx=0,
+            next_offset=200,
+            lib_counts=[250],
+            completed=False,
+        )
+
+        album = _OffsetAwareAlbum(250)
+        fake_icloud = _FakePyiCloudService([])
+        fake_icloud.photos.private_libraries["PrimarySync"].all = album
+        fake_icloud.photos.all = album
+
+        # _clone_album_with_offset constructs PhotoAlbum when service_endpoint exists; patch PhotoAlbum to return _OffsetAwareAlbum
+        def _fake_photo_album(*args, **kwargs):
+            return _OffsetAwareAlbum(250)
+
+        try:
+            with patch.object(engine, "_ensure_icloud_session", return_value=(acct, fake_icloud)), patch(
+                "backend.backup_engine.PhotoAlbum", side_effect=_fake_photo_album
+            ):
+                engine.start_backup(acct["id"], use_cached_plan=False)
+                while engine.is_busy():
+                    time.sleep(0.05)
+
+                snap = t.snapshot()
+                self.assertEqual(snap["state"], "completed")
+                # Started at offset 200 - 100 safety overlap = 100, so items 0..99 were NEVER queried from CloudKit!
+                self.assertTrue(yielded_indices)
+                self.assertGreaterEqual(min(yielded_indices), 100)
+                self.assertEqual(snap["downloaded_items"], 150)
+                cp = self.db.get_scan_checkpoint(
+                    acct["id"], str(self.backup_dir.resolve()), settings["library"], settings["album"], sig
+                )
+                self.assertIsNotNone(cp)
+                self.assertTrue(cp["completed"])
+        finally:
+            t.stop_sampler()
+
     def test_app_bundle_validity(self) -> None:
         app_bundle = ROOT_DIR / "iCloud Vault.app"
         plist_path = app_bundle / "Contents" / "Info.plist"
@@ -703,7 +782,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.4.2")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.4.3")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
 
         # Verify Apple HIG native window/menu features & UI accessibility rules

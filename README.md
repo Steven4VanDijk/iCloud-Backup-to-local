@@ -1,6 +1,6 @@
 # iCloud Vault
 
-**iCloud Vault** is a native macOS `.app` (`v1.4.2`) for backing up photos and videos directly from iCloud to internal or external storage drives, featuring real-time throughput telemetry, auto-tuned streaming multi-stream downloads, integrity verification, an in-app gallery, and `LaunchAgent` automation.
+**iCloud Vault** is a native macOS `.app` (`v1.4.3`) for backing up photos and videos directly from iCloud to internal or external storage drives, featuring real-time throughput telemetry, auto-tuned streaming multi-stream downloads, integrity verification, an in-app gallery, and `LaunchAgent` automation.
 
 ## Features
 
@@ -58,4 +58,4 @@
 - `src/backend/` — Flask/Waitress API server (`server.py`), backup engine (`backup_engine.py`), AES-256-GCM vault (`crypto_vault.py`), SQLite store (`state_db.py`), storage & benchmark (`storage.py`), telemetry (`telemetry.py`), gallery/audit/cleaner (`gallery_and_cleaner.py`), and `LaunchAgent` scheduler (`scheduler.py`, `cli_autorun.py`).
 - `src/native/` — Stay-open Cocoa + `WKWebView` macOS shell (`app_window.js`) and `.icns` generator (`make_icon.py`).
 - `src/ui/` — Frontend SPA (`index.html`, `styles.css`, `app.js`).
-- `tests/test_icloud_vault.py` — Automated test suite (14 tests).
+- `tests/test_icloud_vault.py` — Automated test suite (15 tests).

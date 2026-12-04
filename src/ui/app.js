@@ -1045,6 +1045,15 @@
       showToast("Backup rules saved.");
     });
 
+    $("btnResetCheckpoint").addEventListener("click", async () => {
+      try {
+        await api("/api/backup/reset-checkpoint", { method: "POST" });
+        showToast("Scan checkpoint cleared — next backup will scan from item #1.");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
     // Verify & Reports
     $("btnRunAudit").addEventListener("click", async () => {
       try {

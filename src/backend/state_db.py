@@ -185,6 +185,21 @@ class StateDB:
                     ON synced_items(target_root, status);
                 CREATE INDEX IF NOT EXISTS idx_synced_created
                     ON synced_items(created_ts DESC);
+
+                CREATE TABLE IF NOT EXISTS scan_checkpoints (
+                    account_id INTEGER NOT NULL,
+                    target_root TEXT NOT NULL,
+                    library TEXT NOT NULL,
+                    album TEXT NOT NULL,
+                    filters_sig TEXT NOT NULL,
+                    lib_idx INTEGER NOT NULL DEFAULT 0,
+                    next_offset INTEGER NOT NULL DEFAULT 0,
+                    lib_counts_json TEXT NOT NULL DEFAULT '[]',
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (account_id, target_root, library, album, filters_sig),
+                    FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+                );
                 """
             )
             # Migrate older v1.0/v1.1 tables cleanly to encrypted account identifiers
@@ -585,3 +600,85 @@ class StateDB:
                 """,
                 (time.time(), account_id, asset_id),
             )
+
+    def get_scan_checkpoint(
+        self,
+        account_id: int,
+        target_root: str,
+        library: str,
+        album: str,
+        filters_sig: str,
+    ) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM scan_checkpoints
+                WHERE account_id = ? AND target_root = ? AND library = ? AND album = ? AND filters_sig = ?
+                """,
+                (account_id, target_root, library, album, filters_sig),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            try:
+                d["lib_counts"] = json.loads(d.get("lib_counts_json") or "[]")
+            except json.JSONDecodeError:
+                d["lib_counts"] = []
+            d["completed"] = bool(d.get("completed"))
+            return d
+
+    def upsert_scan_checkpoint(
+        self,
+        account_id: int,
+        target_root: str,
+        library: str,
+        album: str,
+        filters_sig: str,
+        lib_idx: int,
+        next_offset: int,
+        lib_counts: List[int],
+        completed: bool = False,
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO scan_checkpoints (
+                    account_id, target_root, library, album, filters_sig,
+                    lib_idx, next_offset, lib_counts_json, completed, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(account_id, target_root, library, album, filters_sig)
+                DO UPDATE SET
+                    lib_idx = excluded.lib_idx,
+                    next_offset = excluded.next_offset,
+                    lib_counts_json = excluded.lib_counts_json,
+                    completed = excluded.completed,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    account_id,
+                    target_root,
+                    library,
+                    album,
+                    filters_sig,
+                    int(lib_idx),
+                    max(0, int(next_offset)),
+                    json.dumps(list(lib_counts)),
+                    1 if completed else 0,
+                    time.time(),
+                ),
+            )
+
+    def clear_scan_checkpoints(
+        self, account_id: Optional[int] = None, target_root: Optional[str] = None
+    ) -> int:
+        query = "DELETE FROM scan_checkpoints WHERE 1=1"
+        params: List[Any] = []
+        if account_id is not None:
+            query += " AND account_id = ?"
+            params.append(account_id)
+        if target_root is not None:
+            query += " AND target_root = ?"
+            params.append(target_root)
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(query, params)
+            return int(cur.rowcount)
