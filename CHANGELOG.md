@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.2.4 (2026-12-04)
+- Fixed ETA still jumping after long scans: excluded `scanning` time from download throughput average (`_dl_elapsed_s`), added a 120-second sliding byte-rate window (`_eta_window`) including inter-file pauses, and clamped ETA updates to a 15-second cadence with max ±5% change per update.
+
 ## v1.2.3 (2026-12-04)
 - Stabilized Estimated Remaining Time (ETA) in `TelemetryTracker`: blended 30s slow EWMA with cumulative session throughput, quantized intervals (`5s`/`30s`/`60s`), and 5-second damped refresh cadence so ETA remains accurate without fluctuating every second.
 

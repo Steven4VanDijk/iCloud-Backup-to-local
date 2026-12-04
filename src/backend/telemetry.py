@@ -102,6 +102,7 @@ class TelemetryTracker:
             self.net_mbps: float = 0.0
             self.net_ema_bytes_s: float = 0.0
             self._eta_ema_bytes_s: float = 0.0
+            self._eta_window: Deque[int] = collections.deque(maxlen=120)
             self._eta_displayed_s: Optional[float] = None
             self._eta_last_update_mono: float = 0.0
             self.peak_net_mbytes_s: float = 0.0
@@ -113,6 +114,8 @@ class TelemetryTracker:
             # Elapsed time tracking (pauses cleanly when paused or waiting for MFA)
             self._active_elapsed_s: float = 0.0
             self._active_started_mono: Optional[float] = None
+            self._dl_elapsed_s: float = 0.0
+            self._dl_started_mono: Optional[float] = None
             self.started_wall_ts: Optional[float] = None
             self.finished_wall_ts: Optional[float] = None
 
@@ -148,7 +151,8 @@ class TelemetryTracker:
                 self._last_sys_ts = now
 
             dt = max(0.2, now - self._last_sample_ts)
-            net_bps = self._interval_net_bytes / dt
+            raw_net_bytes = self._interval_net_bytes
+            net_bps = raw_net_bytes / dt
             disk_bps = self._interval_disk_bytes / dt
             self._interval_net_bytes = 0
             self._interval_disk_bytes = 0
@@ -167,12 +171,12 @@ class TelemetryTracker:
                 else:
                     self.net_ema_bytes_s *= 0.85
 
-                # Slow ~30s EMA for stable ETA without sec-by-sec jitter
-                eta_alpha = 0.06
-                if net_bps > 0:
-                    self._eta_ema_bytes_s = (
-                        net_bps if self._eta_ema_bytes_s == 0 else eta_alpha * net_bps + (1 - eta_alpha) * self._eta_ema_bytes_s
-                    )
+                # Include 0-byte inter-file gaps in 120s window for true wall-clock ETA throughput
+                self._eta_window.append(raw_net_bytes)
+                eta_alpha = 0.04
+                self._eta_ema_bytes_s = (
+                    net_bps if self._eta_ema_bytes_s == 0 else eta_alpha * net_bps + (1 - eta_alpha) * self._eta_ema_bytes_s
+                )
 
                 if disk_bps > 0 or self.disk_ema_bytes_s == 0:
                     self.disk_ema_bytes_s = (
@@ -212,6 +216,14 @@ class TelemetryTracker:
                 if self.started_wall_ts is None:
                     self.started_wall_ts = time.time()
                 self._active_started_mono = now
+
+            was_dl = self._dl_started_mono is not None
+            should_be_dl = new_state == "running"
+            if was_dl and not should_be_dl:
+                self._dl_elapsed_s += max(0.0, now - self._dl_started_mono)
+                self._dl_started_mono = None
+            elif not was_dl and should_be_dl:
+                self._dl_started_mono = now
 
             if new_state in {"completed", "error", "cancelled"}:
                 self.finished_wall_ts = time.time()
@@ -276,50 +288,59 @@ class TelemetryTracker:
             return min(99.9 if self.state == "running" else 100.0, max(0.0, pct))
         return 0.0
 
+    def _compute_download_elapsed_seconds(self) -> float:
+        elapsed = self._dl_elapsed_s
+        if self._dl_started_mono is not None:
+            elapsed += max(0.0, time.monotonic() - self._dl_started_mono)
+        return elapsed
+
     def _compute_eta_seconds(self, elapsed: float) -> Optional[float]:
         if self.state in {"idle", "completed", "cancelled", "error"}:
             return 0.0 if self.state == "completed" else None
         if self.state != "running":
             return self._eta_displayed_s
 
+        dl_elapsed = self._compute_download_elapsed_seconds()
         raw_eta: Optional[float] = None
         if self.download_target_bytes > 0:
             remaining_bytes = max(0, self.download_target_bytes - self.downloaded_bytes)
             if remaining_bytes == 0:
                 return 0.0
-            if elapsed < 5.0 and self._eta_ema_bytes_s <= 1024:
+            if dl_elapsed < 8.0 and self._eta_ema_bytes_s <= 1024:
                 return None
-            cum_rate = (self.downloaded_bytes / elapsed) if elapsed > 1.0 and self.downloaded_bytes > 0 else 0.0
-            slow_rate = self._eta_ema_bytes_s if self._eta_ema_bytes_s > 1024 else self.net_ema_bytes_s
+            win_rate = (sum(self._eta_window) / len(self._eta_window)) if self._eta_window else 0.0
+            cum_rate = (self.downloaded_bytes / dl_elapsed) if dl_elapsed > 1.0 and self.downloaded_bytes > 0 else 0.0
+            slow_rate = max(win_rate, self._eta_ema_bytes_s) if win_rate <= 0 else (0.7 * win_rate + 0.3 * self._eta_ema_bytes_s)
             if slow_rate > 1024 and cum_rate > 1024:
-                rate = 0.55 * slow_rate + 0.45 * cum_rate
+                rate = 0.5 * slow_rate + 0.5 * cum_rate
             else:
                 rate = max(slow_rate, cum_rate)
             if rate > 1024:
                 raw_eta = remaining_bytes / rate
-        elif self.total_items > 0 and self.completed_items > 0 and elapsed >= 5.0:
+        elif self.total_items > 0 and self.completed_items > 0 and dl_elapsed >= 8.0:
             remaining_items = max(0, self.total_items - self.completed_items)
-            item_rate = self.completed_items / elapsed
+            item_rate = self.completed_items / dl_elapsed
             if item_rate > 0:
                 raw_eta = remaining_items / item_rate
 
         if raw_eta is None:
             return self._eta_displayed_s
 
-        # Quantize & refresh displayed ETA every 5 seconds so it stays calm and accurate
+        # Update displayed ETA at most once every 15s, clamping sudden swings to +/-5%
         now_m = time.monotonic()
-        if self._eta_displayed_s is None or (now_m - self._eta_last_update_mono) >= 5.0:
+        if self._eta_displayed_s is None or (now_m - self._eta_last_update_mono) >= 15.0:
             if raw_eta >= 3600:
                 step = 60.0
             elif raw_eta >= 600:
                 step = 30.0
             else:
                 step = 5.0
-            quantized = max(step, round(raw_eta / step) * step) if raw_eta >= step else round(raw_eta)
-            if self._eta_displayed_s is not None:
-                # Dampen sudden jumps to at most 25% per 5s update
-                quantized = 0.4 * quantized + 0.6 * self._eta_displayed_s
-                quantized = round(quantized / step) * step if quantized >= step else round(quantized)
+            candidate = raw_eta
+            if self._eta_displayed_s is not None and self._eta_displayed_s > 0:
+                lo = self._eta_displayed_s * 0.95
+                hi = self._eta_displayed_s * 1.05
+                candidate = max(lo, min(hi, candidate))
+            quantized = max(step, round(candidate / step) * step) if candidate >= step else round(candidate)
             self._eta_displayed_s = float(max(0.0, quantized))
             self._eta_last_update_mono = now_m
 
