@@ -275,6 +275,14 @@
     // Time KPIs
     $("kpiElapsed").textContent = fmtDuration(t.elapsed_seconds);
     $("kpiEta").textContent = t.eta_seconds != null ? fmtDuration(t.eta_seconds) : (st === "running" ? "Calculating…" : "--:--:--");
+    if ($("kpiEtaSec")) {
+      if (t.eta_seconds != null) {
+        const secs = Math.max(0, Math.round(Number(t.eta_seconds))).toLocaleString();
+        $("kpiEtaSec").textContent = t.streaming_scan_active ? `${secs}s • Scanning…` : `${secs}s left`;
+      } else {
+        $("kpiEtaSec").textContent = st === "running" ? "Scanning sample…" : "—";
+      }
+    }
     const bw = Number(state.settings.bandwidth_limit_mbps || 0);
     $("kpiLimitNote").textContent = bw > 0 ? `Bandwidth Cap: ${bw} Mbps` : "Bandwidth: Unlimited";
 

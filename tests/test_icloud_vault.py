@@ -233,6 +233,11 @@ class ICloudVaultTests(unittest.TestCase):
         snap2 = t.snapshot()
         self.assertEqual(snap2["eta_seconds"], snap1["eta_seconds"])
 
+        # Ensure ETA counts down smoothly in 1-second increments
+        time.sleep(1.05)
+        snap3 = t.snapshot()
+        self.assertLessEqual(snap3["eta_seconds"], snap1["eta_seconds"] - 1.0)
+
         t.set_state("paused", "Paused")
         e_paused = t.snapshot()["elapsed_seconds"]
         time.sleep(0.15)
@@ -782,7 +787,7 @@ class ICloudVaultTests(unittest.TestCase):
         plist_data = plistlib.loads(plist_path.read_bytes())
         self.assertEqual(plist_data["CFBundleExecutable"], "applet")
         self.assertEqual(plist_data["CFBundleName"], "iCloud Vault")
-        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.4.3")
+        self.assertEqual(plist_data["CFBundleShortVersionString"], "1.4.4")
         self.assertTrue(plist_data["OSAAppletStayOpen"])
 
         # Verify Apple HIG native window/menu features & UI accessibility rules

@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.4.4 (2026-12-04)
+- **Live 1-Second ETA Countdown & Scan-Phase Estimation**: Reworked `_compute_eta_seconds` in `telemetry.py` to count down smoothly 1 second at a time between 10-second model re-anchors (clamped to ±4% during scanning and ±20% when scan finishes), wait for at least 150 scanned items before locking initial streaming ETA, estimate scan-only ETA when skipped items dominate, and display exact remaining seconds (`#kpiEtaSec`) below `HH:MM:SS` in **Live Backup**.
+
 ## v1.4.3 (2026-12-04)
 - **Instant Checkpoint Resume (`scan_checkpoints`)**: Eliminated the 20–30 minute CloudKit re-scan delay after stopping, restarting, or upgrading the app. `_run_streaming_backup` now persists contiguous progress (`lib_idx`, `next_offset`, `lib_counts`) in SQLite and resumes directly at the saved CloudKit `startRank` offset (with a 100-item safety overlap). Completed backups also fast-jump near the tail (`ASCENDING` assetDate order) to pick up newly added photos in seconds.
 - **Checkpoint Reset**: Added `POST /api/backup/reset-checkpoint` and a **Reset Checkpoint (Full Rescan)** button in **Filters & Organization**.
