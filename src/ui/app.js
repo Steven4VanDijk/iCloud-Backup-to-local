@@ -1327,12 +1327,42 @@
     });
   }
 
+  function handleNativeUiEvents(events) {
+    if (!Array.isArray(events) || !events.length) return;
+    for (const ev of events) {
+      if (!ev || !ev.action) continue;
+      if (ev.action === "openSettings") {
+        if (window.__openSettingsTab) window.__openSettingsTab();
+      } else if (ev.action === "pickDestination") {
+        if (window.__pickDestination) window.__pickDestination();
+      } else if (ev.action === "folderPicked") {
+        if (window.__onNativeFolderPicked) window.__onNativeFolderPicked(ev.path || "");
+      } else if (ev.action === "fileSaved") {
+        if (window.__onNativeFileSaved) {
+          window.__onNativeFileSaved({ ok: Boolean(ev.ok), path: ev.path || "" });
+        }
+      }
+    }
+  }
+
+  async function pollNativeEventsLoop() {
+    while (true) {
+      try {
+        const res = await api("/api/native/ui-events?wait=2.5");
+        handleNativeUiEvents(res.events);
+      } catch {
+        await new Promise((r) => setTimeout(r, 800));
+      }
+    }
+  }
+
   async function pollTelemetry() {
     try {
       const snap = await api("/api/telemetry");
       state.telemetry = snap;
       if (snap.storage) state.storage = snap.storage;
       if (snap.auth) state.auth = snap.auth;
+      handleNativeUiEvents(snap.ui_events);
       renderStorageBar();
       renderTelemetry();
       renderAuthAndAccounts();
@@ -1362,6 +1392,7 @@
       showToast(`Startup error: ${err.message}`);
     }
     state.pollTimer = setInterval(pollTelemetry, 900);
+    pollNativeEventsLoop();
   }
 
   document.addEventListener("DOMContentLoaded", init);

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import mimetypes
 import os
 import secrets
@@ -11,7 +12,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import waitress
 from flask import Flask, Response, jsonify, make_response, request, send_file, send_from_directory
@@ -66,6 +67,16 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
     telemetry.start_sampler()
     engine = BackupEngine(db, telemetry)
     gallery = GalleryAndCleaner(db, engine)
+    ui_events: deque[Dict[str, Any]] = deque(maxlen=64)
+    ui_events_cond = threading.Condition(threading.Lock())
+
+    def _drain_ui_events() -> List[Dict[str, Any]]:
+        with ui_events_cond:
+            if not ui_events:
+                return []
+            items = list(ui_events)
+            ui_events.clear()
+            return items
 
     app = Flask(__name__, static_folder=str(ui_dir), static_url_path="/static")
     app.config["VAULT_DEPS"] = {
@@ -165,7 +176,38 @@ def create_app(src_root: Path, auth_token: str = "") -> Flask:
         snap = telemetry.snapshot()
         snap["storage"] = inspect_storage_path(settings["target_dir"])
         snap["auth"] = _sanitize_auth(engine.get_auth_status())
+        snap["ui_events"] = _drain_ui_events()
         return jsonify(snap)
+
+    @app.route("/api/native/ui-event", methods=["POST"])
+    def push_native_ui_event() -> Response:
+        data = request.get_json(silent=True) or {}
+        action = str(data.get("action") or "").strip()
+        if action not in {"openSettings", "pickDestination", "folderPicked", "fileSaved"}:
+            return make_response(jsonify({"error": "Invalid native UI action"}), 400)
+        event: Dict[str, Any] = {"action": action}
+        if "path" in data:
+            event["path"] = str(data.get("path") or "")
+        if "ok" in data:
+            event["ok"] = bool(data.get("ok"))
+        with ui_events_cond:
+            ui_events.append(event)
+            ui_events_cond.notify_all()
+        return jsonify({"ok": True})
+
+    @app.route("/api/native/ui-events", methods=["GET"])
+    def poll_native_ui_events() -> Response:
+        raw_wait = request.args.get("wait", "0")
+        try:
+            wait_sec = min(4.0, max(0.0, float(raw_wait)))
+        except (TypeError, ValueError):
+            wait_sec = 0.0
+        with ui_events_cond:
+            if not ui_events and wait_sec > 0.0:
+                ui_events_cond.wait(timeout=wait_sec)
+            items = list(ui_events)
+            ui_events.clear()
+        return jsonify({"events": items})
 
     # ------------------------------------------------------------------
     # Storage & Drives

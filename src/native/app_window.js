@@ -10,6 +10,8 @@ var mainWebView = null;
 var mainWindow = null;
 var nativeHandler = null;
 var backendTask = null;
+var backendPort = "";
+var backendToken = "";
 var portFilePath = "";
 var isRegistered = false;
 
@@ -163,12 +165,48 @@ function startBackendServer() {
     return null;
   }
 
+  backendPort = boundPort;
+  backendToken = token;
   return "http://127.0.0.1:" + boundPort + "/?token=" + encodeURIComponent(token);
 }
 
-function evalInWebView(jsCode) {
-  if (!mainWebView) return;
-  mainWebView.evaluateJavaScriptCompletionHandler(jsCode, null);
+function dispatchNativeUiEvent(eventObj) {
+  if (!backendPort || !backendToken) return;
+  try {
+    var payload = JSON.stringify(eventObj);
+    var nsData = $(payload).dataUsingEncoding($.NSUTF8StringEncoding);
+    if (!isPresent(nsData)) return;
+
+    var inPipe = $.NSPipe.pipe;
+    var devNull = $.NSFileHandle.fileHandleWithNullDevice;
+    var task = $.NSTask.alloc.init;
+    task.executableURL = $.NSURL.fileURLWithPath("/usr/bin/curl");
+    task.arguments = $([
+      "-s",
+      "-o",
+      "/dev/null",
+      "--connect-timeout",
+      "1",
+      "--max-time",
+      "2",
+      "-X",
+      "POST",
+      "-H",
+      "Content-Type: application/json",
+      "-H",
+      "X-Vault-Token: " + backendToken,
+      "--data-binary",
+      "@-",
+      "http://127.0.0.1:" + backendPort + "/api/native/ui-event",
+    ]);
+    task.standardInput = inPipe;
+    task.standardOutput = devNull;
+    task.standardError = devNull;
+    if (task.launchAndReturnError($())) {
+      inPipe.fileHandleForWriting.writeData(nsData);
+      inPipe.fileHandleForWriting.closeFile;
+    }
+  } catch (e) {}
 }
 
 function handleNativeMessage(msg) {
@@ -188,7 +226,7 @@ function handleNativeMessage(msg) {
     var res = panel.runModal;
     if (res === $.NSModalResponseOK && isPresent(panel.URL)) {
       var chosen = ObjC.unwrap(panel.URL.path);
-      evalInWebView("window.__onNativeFolderPicked(" + JSON.stringify(chosen) + ");");
+      dispatchNativeUiEvent({ action: "folderPicked", path: chosen });
     }
   } else if (action === "saveFile") {
     var savePanel = $.NSSavePanel.savePanel;
@@ -204,9 +242,7 @@ function handleNativeMessage(msg) {
         $()
       );
       var savedPath = ObjC.unwrap(savePanel.URL.path);
-      evalInWebView(
-        "window.__onNativeFileSaved(" + JSON.stringify({ ok: Boolean(ok), path: savedPath }) + ");"
-      );
+      dispatchNativeUiEvent({ action: "fileSaved", ok: Boolean(ok), path: savedPath });
     }
   } else if (action === "revealInFinder") {
     var targetPath = msg.path ? String(msg.path) : "";
@@ -255,13 +291,13 @@ function ensureRegisteredSubclass() {
       "openSettingsTab:": {
         types: ["void", ["id"]],
         implementation: function () {
-          evalInWebView("window.__openSettingsTab && window.__openSettingsTab();");
+          dispatchNativeUiEvent({ action: "openSettings" });
         },
       },
       "chooseDestination:": {
         types: ["void", ["id"]],
         implementation: function () {
-          evalInWebView("window.__pickDestination && window.__pickDestination();");
+          dispatchNativeUiEvent({ action: "pickDestination" });
         },
       },
       "setupMenusTimer:": {

@@ -382,6 +382,51 @@ class ICloudVaultTests(unittest.TestCase):
         self.assertEqual(r_bench.status_code, 200)
         self.assertGreater(r_bench.get_json()["write_mbytes_s"], 0)
 
+        # Native UI event queue must enforce auth, validate actions, and drain once
+        self.assertEqual(
+            client.post("/api/native/ui-event", json={"action": "openSettings"}).status_code,
+            401,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/native/ui-event",
+                headers={"X-Vault-Token": "secret-tok"},
+                json={"action": "bogusAction"},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/native/ui-event",
+                headers={"X-Vault-Token": "secret-tok"},
+                json={"action": "openSettings"},
+            ).status_code,
+            200,
+        )
+        tel_1 = client.get("/api/telemetry", headers={"X-Vault-Token": "secret-tok"}).get_json()
+        self.assertEqual(tel_1["ui_events"], [{"action": "openSettings"}])
+        tel_2 = client.get("/api/telemetry", headers={"X-Vault-Token": "secret-tok"}).get_json()
+        self.assertEqual(tel_2["ui_events"], [])
+
+        self.assertEqual(
+            client.post(
+                "/api/native/ui-event",
+                headers={"X-Vault-Token": "secret-tok"},
+                json={"action": "folderPicked", "path": "/tmp/test-vault"},
+            ).status_code,
+            200,
+        )
+        poll_1 = client.get(
+            "/api/native/ui-events?wait=0",
+            headers={"X-Vault-Token": "secret-tok"},
+        ).get_json()
+        self.assertEqual(poll_1["events"], [{"action": "folderPicked", "path": "/tmp/test-vault"}])
+        poll_2 = client.get(
+            "/api/native/ui-events?wait=0",
+            headers={"X-Vault-Token": "secret-tok"},
+        ).get_json()
+        self.assertEqual(poll_2["events"], [])
+
     def test_mfa_2fa_checked_before_2sa_when_both_true(self) -> None:
         """pyicloud_ipd returns requires_2sa=True on HSA2 accounts; 2FA must take precedence."""
         t = TelemetryTracker()
@@ -823,7 +868,8 @@ class ICloudVaultTests(unittest.TestCase):
         self.assertIn("openSettingsTab:", native_js)
         self.assertIn('"Window"', native_js)
         self.assertIn('"File"', native_js)
-        self.assertIn("evaluateJavaScriptCompletionHandler(jsCode, null)", native_js)
+        self.assertNotIn("evaluateJavaScriptCompletionHandler", native_js)
+        self.assertIn("dispatchNativeUiEvent", native_js)
 
         css = (SRC_DIR / "ui" / "styles.css").read_text(encoding="utf-8")
         self.assertIn(":focus-visible", css)
@@ -833,6 +879,8 @@ class ICloudVaultTests(unittest.TestCase):
 
         ui_js = (SRC_DIR / "ui" / "app.js").read_text(encoding="utf-8")
         self.assertIn("window.__openSettingsTab", ui_js)
+        self.assertIn("handleNativeUiEvents", ui_js)
+        self.assertIn("pollNativeEventsLoop", ui_js)
         self.assertIn("ArrowLeft", ui_js)
         self.assertFalse(any(ord(ch) >= 0x2600 for ch in css))
         cs = subprocess.run(
