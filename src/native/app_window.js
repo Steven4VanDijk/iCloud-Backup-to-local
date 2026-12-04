@@ -264,6 +264,14 @@ function ensureRegisteredSubclass() {
           evalInWebView("window.__pickDestination && window.__pickDestination();");
         },
       },
+      "setupMenusTimer:": {
+        types: ["void", ["id"]],
+        implementation: function () {
+          try {
+            ensureMenus(nativeHandler);
+          } catch (e) {}
+        },
+      },
       "validateMenuItem:": {
         types: ["bool", ["id"]],
         implementation: function () {
@@ -276,6 +284,7 @@ function ensureRegisteredSubclass() {
 }
 
 function ensureMenus(handler) {
+  if (!handler) return;
   var app = $.NSApplication.sharedApplication;
   var mainMenu = app.mainMenu;
   if (!isPresent(mainMenu)) {
@@ -283,25 +292,53 @@ function ensureMenus(handler) {
     app.mainMenu = mainMenu;
   }
 
-  // App menu: add Settings… (Cmd+,) following macOS HIG
+  // App menu: bind built-in or new Settings… (Cmd+,) item following macOS HIG
   if (mainMenu.numberOfItems > 0) {
     var appSubmenu = mainMenu.itemAtIndex(0).submenu;
-    if (isPresent(appSubmenu) && !isPresent(appSubmenu.itemWithTitle("Settings…"))) {
+    if (isPresent(appSubmenu)) {
       appSubmenu.autoenablesItems = false;
-      var settingsItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
-        "Settings…",
-        "openSettingsTab:",
-        ","
-      );
+      var settingsItem = null;
+      var count = appSubmenu.numberOfItems;
+      for (var i = 0; i < count; i++) {
+        var it = appSubmenu.itemAtIndex(i);
+        var title = ObjC.unwrap(it.title) || "";
+        var key = ObjC.unwrap(it.keyEquivalent) || "";
+        if (title.indexOf("Settings") === 0 || title.indexOf("Preferences") === 0 || key === ",") {
+          settingsItem = it;
+          break;
+        }
+      }
+      if (!settingsItem) {
+        settingsItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
+          "Settings…",
+          "openSettingsTab:",
+          ","
+        );
+        var insertIdx = Math.min(1, appSubmenu.numberOfItems);
+        appSubmenu.insertItemAtIndex($.NSMenuItem.separatorItem, insertIdx);
+        appSubmenu.insertItemAtIndex(settingsItem, insertIdx + 1);
+      }
+      settingsItem.title = "Settings…";
       settingsItem.target = handler;
+      settingsItem.action = "openSettingsTab:";
+      settingsItem.keyEquivalent = ",";
       settingsItem.enabled = true;
-      var insertIdx = Math.min(2, appSubmenu.numberOfItems);
-      appSubmenu.insertItemAtIndex($.NSMenuItem.separatorItem, insertIdx);
-      appSubmenu.insertItemAtIndex(settingsItem, insertIdx + 1);
+
+      // Keep standard App menu actions enabled when autoenablesItems is false
+      for (var j = 0; j < appSubmenu.numberOfItems; j++) {
+        var menuIt = appSubmenu.itemAtIndex(j);
+        if (menuIt !== settingsItem && !menuIt.isSeparatorItem) {
+          var t = ObjC.unwrap(menuIt.title) || "";
+          if (t.indexOf("About") === 0 || t.indexOf("Hide") === 0 || t.indexOf("Show") === 0 || t.indexOf("Quit") === 0) {
+            menuIt.enabled = true;
+          }
+        }
+      }
     }
   }
 
-  if (!isPresent(mainMenu.itemWithTitle("File"))) {
+  var existingFile = mainMenu.itemWithTitle("File");
+  if (!isPresent(existingFile)) {
     var fileMenuItem = $.NSMenuItem.alloc.init;
     var fileMenu = $.NSMenu.alloc.initWithTitle("File");
     fileMenu.autoenablesItems = false;
@@ -317,6 +354,19 @@ function ensureMenus(handler) {
     fileMenu.addItemWithTitleActionKeyEquivalent("Close Window", "performClose:", "w");
     fileMenuItem.submenu = fileMenu;
     mainMenu.addItem(fileMenuItem);
+  } else if (isPresent(existingFile.submenu)) {
+    var fsub = existingFile.submenu;
+    if (!isPresent(fsub.itemWithTitle("Choose Destination…"))) {
+      var dItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
+        "Choose Destination…",
+        "chooseDestination:",
+        "o"
+      );
+      dItem.target = handler;
+      dItem.enabled = true;
+      fsub.insertItemAtIndex(dItem, 0);
+      fsub.insertItemAtIndex($.NSMenuItem.separatorItem, 1);
+    }
   }
 
   if (!isPresent(mainMenu.itemWithTitle("Edit"))) {
@@ -378,6 +428,8 @@ function openMainWindow() {
   nativeHandler = $.VaultNativeHandler.alloc.init;
   var handler = nativeHandler;
   ensureMenus(handler);
+  $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(0.3, handler, "setupMenusTimer:", $(), false);
+  $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(1.5, handler, "setupMenusTimer:", $(), false);
 
   var scr = $.NSScreen.mainScreen;
   var screenFrame = isPresent(scr) ? scr.visibleFrame : $.NSMakeRect(0, 0, 1440, 900);
