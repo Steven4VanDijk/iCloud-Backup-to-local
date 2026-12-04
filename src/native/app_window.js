@@ -8,6 +8,7 @@ $.WKWebView;
 
 var mainWebView = null;
 var mainWindow = null;
+var nativeHandler = null;
 var backendTask = null;
 var portFilePath = "";
 var isRegistered = false;
@@ -374,7 +375,8 @@ function openMainWindow() {
   }
 
   ensureRegisteredSubclass();
-  var handler = $.VaultNativeHandler.alloc.init;
+  nativeHandler = $.VaultNativeHandler.alloc.init;
+  var handler = nativeHandler;
   ensureMenus(handler);
 
   var scr = $.NSScreen.mainScreen;

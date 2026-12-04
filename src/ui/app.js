@@ -1242,6 +1242,11 @@
       if (e.target === $("mediaModal")) closeModal();
     });
     document.addEventListener("keydown", (e) => {
+      if (e.metaKey && !e.shiftKey && !e.altKey && e.key === ",") {
+        e.preventDefault();
+        openSettings(state.lastSettingsPane || "storage");
+        return;
+      }
       if ($("mediaModal").classList.contains("hidden")) return;
       if (e.key === "Escape") {
         closeModal();
